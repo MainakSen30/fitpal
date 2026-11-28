@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { requireAuth, type AuthEnv } from "../middleware/requireAuth";
+import { errorResponse } from "../lib/errors";
 import {
   startWorkout,
   getWorkout,
@@ -27,8 +28,12 @@ workouts.post("/", zValidator("json", z.object({
 })), async (c) => {
   const userId = c.get("userId") as string;
   const body = c.req.valid("json");
-  const workout = await startWorkout(userId, body);
-  return c.json({ workout }, 201);
+  try {
+    const workout = await startWorkout(userId, body);
+    return c.json({ workout }, 201);
+  } catch (e) {
+    return errorResponse(c, e);
+  }
 });
 
 workouts.get("/", async (c) => {
@@ -100,8 +105,7 @@ workouts.delete("/:id/exercises/:exerciseId", async (c) => {
     await removeExerciseFromWorkout(userId, id, exerciseId);
     return c.json({ success: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -115,8 +119,7 @@ workouts.patch("/:id/exercises/reorder", zValidator("json", z.object({
     await reorderExercises(userId, id, body.items);
     return c.json({ success: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -133,8 +136,7 @@ workouts.post("/:id/sets", zValidator("json", z.object({
     const set = await addSet(userId, id, body.workoutExerciseId, body);
     return c.json({ set }, 201);
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -151,8 +153,7 @@ workouts.patch("/:id/sets/:setId", zValidator("json", z.object({
     const set = await updateSet(userId, id, setId, body);
     return c.json({ set });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -164,8 +165,7 @@ workouts.delete("/:id/sets/:setId", async (c) => {
     await removeSet(userId, id, setId);
     return c.json({ success: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
