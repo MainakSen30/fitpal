@@ -2,6 +2,8 @@ import { db } from "../db";
 import { exercises, type Exercise } from "@fitpal/database";
 import { and, asc, eq, ilike, isNull, or } from "drizzle-orm";
 
+type ExerciseClient = Pick<typeof db, "select" | "insert">;
+
 /** Canonical form used for case/whitespace-insensitive matching. */
 export function normalizeExerciseName(name: string) {
   return name.trim().toLowerCase().replace(/\s+/g, " ");
@@ -12,24 +14,28 @@ export function normalizeExerciseName(name: string) {
  * shared library. Unknown names become a new per-user custom exercise, so one
  * user's inventions never leak into everyone else's library.
  */
-export async function findOrCreateExercise(userId: string, exerciseName: string): Promise<Exercise> {
+export async function findOrCreateExercise(
+  userId: string,
+  exerciseName: string,
+  client: ExerciseClient = db,
+): Promise<Exercise> {
   const normalizedName = normalizeExerciseName(exerciseName);
 
-  const [custom] = await db
+  const [custom] = await client
     .select()
     .from(exercises)
     .where(and(eq(exercises.userId, userId), eq(exercises.normalizedName, normalizedName)))
     .limit(1);
   if (custom) return custom;
 
-  const [global] = await db
+  const [global] = await client
     .select()
     .from(exercises)
     .where(and(isNull(exercises.userId), eq(exercises.normalizedName, normalizedName)))
     .limit(1);
   if (global) return global;
 
-  const [created] = await db
+  const [created] = await client
     .insert(exercises)
     .values({ userId, name: exerciseName.trim(), normalizedName })
     .returning();
