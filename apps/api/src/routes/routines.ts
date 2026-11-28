@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import { requireAuth, type AuthEnv } from "../middleware/requireAuth";
+import { errorResponse } from "../lib/errors";
 import {
   createRoutine,
   listRoutines,
@@ -99,8 +100,7 @@ routines.delete("/:id/exercises/:exerciseId", async (c) => {
     await removeExerciseFromRoutine(userId, id, exerciseId);
     return c.json({ success: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -114,8 +114,7 @@ routines.patch("/:id/exercises/reorder", zValidator("json", z.object({
     await reorderRoutineExercises(userId, id, body.items);
     return c.json({ success: true });
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 

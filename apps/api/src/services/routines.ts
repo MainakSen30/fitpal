@@ -1,7 +1,27 @@
 import { db } from "../db";
 import { routines, routineExercises, exercises, workouts, workoutExercises, workoutSets } from "@fitpal/database";
-import { eq, and, asc } from "drizzle-orm";
+import { eq, and, asc, exists, inArray } from "drizzle-orm";
+import { ApiError } from "../lib/errors";
 import { findOrCreateExercise } from "./exercises";
+
+function notFound(entity: string) {
+  return new ApiError(`${entity} not found`, 404);
+}
+
+function routineExerciseInOwnedRoutine(userId: string, routineId: string) {
+  return exists(
+    db
+      .select({ id: routines.id })
+      .from(routines)
+      .where(
+        and(
+          eq(routines.id, routineExercises.routineId),
+          eq(routines.id, routineId),
+          eq(routines.userId, userId),
+        ),
+      ),
+  );
+}
 
 export async function createRoutine(userId: string, name: string) {
   const [routine] = await db.insert(routines).values({ userId, name }).returning();
@@ -18,7 +38,7 @@ export async function getRoutine(userId: string, routineId: string) {
     .from(routines)
     .where(and(eq(routines.id, routineId), eq(routines.userId, userId)))
     .limit(1);
-  if (!routine) throw new Error("Routine not found");
+  if (!routine) throw notFound("Routine");
 
   const items = await db
     .select()
@@ -41,7 +61,7 @@ export async function updateRoutine(userId: string, routineId: string, name: str
     .set({ name, updatedAt: new Date() })
     .where(and(eq(routines.id, routineId), eq(routines.userId, userId)))
     .returning();
-  if (!routine) throw new Error("Routine not found");
+  if (!routine) throw notFound("Routine");
   return routine;
 }
 
@@ -56,7 +76,7 @@ export async function addExerciseToRoutine(userId: string, routineId: string, da
     .from(routines)
     .where(and(eq(routines.id, routineId), eq(routines.userId, userId)))
     .limit(1);
-  if (!routine) throw new Error("Routine not found");
+  if (!routine) throw notFound("Routine");
 
   const exercise = await findOrCreateExercise(userId, data.exerciseName);
 
@@ -85,27 +105,44 @@ export async function addExerciseToRoutine(userId: string, routineId: string, da
 }
 
 export async function removeExerciseFromRoutine(userId: string, routineId: string, routineExerciseId: string) {
-  const [routine] = await db
-    .select()
-    .from(routines)
-    .where(and(eq(routines.id, routineId), eq(routines.userId, userId)))
-    .limit(1);
-  if (!routine) throw new Error("Routine not found");
-
-  await db.delete(routineExercises).where(eq(routineExercises.id, routineExerciseId));
+  const deleted = await db
+    .delete(routineExercises)
+    .where(
+      and(
+        eq(routineExercises.id, routineExerciseId),
+        routineExerciseInOwnedRoutine(userId, routineId),
+      ),
+    )
+    .returning({ id: routineExercises.id });
+  if (deleted.length === 0) throw notFound("Routine exercise");
   return { success: true };
 }
 
 export async function reorderRoutineExercises(userId: string, routineId: string, items: { id: string; position: number }[]) {
-  const [routine] = await db
-    .select()
-    .from(routines)
-    .where(and(eq(routines.id, routineId), eq(routines.userId, userId)))
-    .limit(1);
-  if (!routine) throw new Error("Routine not found");
+  const ids = items.map((item) => item.id);
+  if (new Set(ids).size !== ids.length) throw notFound("Routine exercise");
+
+  const found = await db
+    .select({ id: routineExercises.id })
+    .from(routineExercises)
+    .where(
+      and(
+        inArray(routineExercises.id, ids),
+        routineExerciseInOwnedRoutine(userId, routineId),
+      ),
+    );
+  if (found.length !== ids.length) throw notFound("Routine exercise");
 
   for (const item of items) {
-    await db.update(routineExercises).set({ position: item.position, updatedAt: new Date() }).where(eq(routineExercises.id, item.id));
+    await db
+      .update(routineExercises)
+      .set({ position: item.position, updatedAt: new Date() })
+      .where(
+        and(
+          eq(routineExercises.id, item.id),
+          routineExerciseInOwnedRoutine(userId, routineId),
+        ),
+      );
   }
   return { success: true };
 }

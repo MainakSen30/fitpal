@@ -53,24 +53,15 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 RUN npm run build --workspace=@fitpal/web
 
 # ---------- production --------------------------------------------------------
-# Runs from the web workspace directory so `npm run start` (next start) finds
-# the workspace-local .bin/next, its config, and the central store via the
-# relative links copied above. Root /app/node_modules must sit at the same
-# path as build for symlink targets to resolve.
+# `output: "export"` emits a static site in apps/web/out. Next 16 rejects
+# `next start` for that mode, so serve the export with Node's built-in HTTP
+# server instead; no Next server runtime or dependencies are needed here.
 FROM node:22 AS production
 WORKDIR /app
-COPY --from=base /app/node_modules ./node_modules
-COPY --from=base /app/apps/web/node_modules ./apps/web/node_modules
-COPY --from=base /app/packages/shared/node_modules ./packages/shared/node_modules
+COPY --from=base /app/apps/web/out ./apps/web/out
+COPY docker/serve-static.mjs ./docker/serve-static.mjs
 
-# Next server bits + enough source tree for `next start`
-COPY --from=base /app/apps/web/package.json ./apps/web/package.json
-COPY --from=base /app/apps/web/next.config.ts ./apps/web/next.config.ts
-COPY --from=base /app/apps/web/public ./apps/web/public
-COPY --from=base /app/apps/web/.next ./apps/web/.next
-
-RUN chown -R node:node /app
 USER node
-WORKDIR /app/apps/web
+ENV PORT=3000
 EXPOSE 3000
-CMD ["node", "node_modules/next/dist/bin/next", "start"]
+CMD ["node", "/app/docker/serve-static.mjs"]
