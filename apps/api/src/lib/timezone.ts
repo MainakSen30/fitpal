@@ -42,6 +42,50 @@ export function weekStart(key: string): string {
   return addDays(key, weekday === 0 ? -6 : 1 - weekday);
 }
 
+const ISO_DATE_KEY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+function isoDateKeyToUtc(key: string) {
+  const match = ISO_DATE_KEY_PATTERN.exec(key);
+  if (!match) throw new ApiError("Invalid date", 400);
+  const [year, month, day] = match.slice(1).map(Number);
+  const utc = Date.UTC(year, month - 1, day);
+  if (Number.isNaN(utc) || new Date(utc).toISOString().slice(0, 10) !== key) {
+    throw new ApiError("Invalid date", 400);
+  }
+  return utc;
+}
+
+function localWallTimeAsUtc(instant: number, timezone: string) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(instant));
+  const value = (type: string) => {
+    const part = parts.find((candidate) => candidate.type === type)?.value;
+    return part === undefined ? Number.NaN : Number(part);
+  };
+  return Date.UTC(value("year"), value("month") - 1, value("day"), value("hour"), value("minute"), value("second"));
+}
+
+/** First instant of a local calendar date; handles DST days that are not 24h. */
+export function zonedDayStart(key: string, timezone: string): Date {
+  assertTimezone(timezone);
+  const target = isoDateKeyToUtc(key);
+  let instant = target;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const candidate = target - (localWallTimeAsUtc(instant, timezone) - instant);
+    if (localDateKey(new Date(candidate), timezone) === key) return new Date(candidate);
+    instant = candidate;
+  }
+  throw new ApiError("Invalid date", 400);
+}
+
 export function monthRange(month: string): { start: string; endExclusive: string } {
   const [year, monthNumber] = month.split("-").map(Number);
   const start = `${month}-01`;

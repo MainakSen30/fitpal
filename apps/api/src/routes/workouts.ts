@@ -92,8 +92,7 @@ workouts.post("/:id/exercises", zValidator("json", z.object({
     const ex = await addExerciseToWorkout(userId, id, body.exerciseName, body.position);
     return c.json({ exercise: ex }, 201);
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 

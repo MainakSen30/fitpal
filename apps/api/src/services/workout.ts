@@ -1,11 +1,20 @@
 import { db } from "../db";
-import { routines, workouts, workoutExercises, workoutSets } from "@fitpal/database";
-import { eq, and, desc, exists, inArray } from "drizzle-orm";
+import { workouts, workoutExercises, workoutSets } from "@fitpal/database";
+import { eq, and, desc, exists } from "drizzle-orm";
 import { ApiError } from "../lib/errors";
 import { findOrCreateExercise } from "./exercises";
+import { createHydratedRoutineWorkout } from "./routine-hydration";
+import { getRoutine } from "./routines";
+import { nextNumber, temporaryPositions } from "./ordering";
+
+type QueryClient = Pick<typeof db, "select" | "insert" | "update" | "delete">;
 
 function notFound(entity: string) {
   return new ApiError(`${entity} not found`, 404);
+}
+
+function invalidReorder() {
+  return new ApiError("Invalid reorder", 400);
 }
 
 /** The workout iff it exists AND belongs to this user. */
@@ -26,9 +35,21 @@ async function getActiveWorkout(userId: string, workoutId: string) {
   return workout;
 }
 
-function workoutExerciseInOwnedWorkout(userId: string, workoutId: string) {
+async function getActiveWorkoutForUpdate(userId: string, workoutId: string, client: QueryClient) {
+  const [workout] = await client
+    .select()
+    .from(workouts)
+    .where(and(eq(workouts.id, workoutId), eq(workouts.userId, userId)))
+    .limit(1)
+    .for("update");
+  if (!workout) throw notFound("Workout");
+  if (workout.status === "completed") throw new ApiError("Cannot modify completed workout", 400);
+  return workout;
+}
+
+function workoutExerciseInOwnedWorkout(userId: string, workoutId: string, client: QueryClient = db) {
   return exists(
-    db
+    client
       .select({ id: workouts.id })
       .from(workouts)
       .where(
@@ -41,9 +62,9 @@ function workoutExerciseInOwnedWorkout(userId: string, workoutId: string) {
   );
 }
 
-function workoutSetInOwnedWorkout(userId: string, workoutId: string) {
+function workoutSetInOwnedWorkout(userId: string, workoutId: string, client: QueryClient = db) {
   return exists(
-    db
+    client
       .select({ id: workoutExercises.id })
       .from(workoutExercises)
       .innerJoin(workouts, eq(workoutExercises.workoutId, workouts.id))
@@ -58,13 +79,14 @@ function workoutSetInOwnedWorkout(userId: string, workoutId: string) {
 }
 
 export async function startWorkout(userId: string, data: { name?: string; routineId?: string }) {
-  if (data.routineId) {
-    const [routine] = await db
-      .select({ id: routines.id })
-      .from(routines)
-      .where(and(eq(routines.id, data.routineId), eq(routines.userId, userId)))
-      .limit(1);
-    if (!routine) throw notFound("Routine");
+  const { routineId } = data;
+  if (routineId) {
+    return db.transaction(async (tx) => {
+      const { routine, exercises } = await getRoutine(userId, routineId, tx);
+      return createHydratedRoutineWorkout(tx, userId, routine, exercises, {
+        name: data.name ?? null,
+      });
+    });
   }
 
   const [workout] = await db
@@ -111,114 +133,138 @@ export async function listWorkouts(userId: string) {
 }
 
 export async function addExerciseToWorkout(userId: string, workoutId: string, exerciseName: string, position?: number) {
-  await getActiveWorkout(userId, workoutId);
+  return db.transaction(async (tx) => {
+    await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-  const exercise = await findOrCreateExercise(userId, exerciseName);
+    const exercise = await findOrCreateExercise(userId, exerciseName, tx);
 
-  const existing = await db
-    .select()
-    .from(workoutExercises)
-    .where(eq(workoutExercises.workoutId, workoutId))
-    .orderBy(workoutExercises.position);
+    let pos = position;
+    if (pos === undefined) {
+      const [last] = await tx
+        .select({ position: workoutExercises.position })
+        .from(workoutExercises)
+        .where(eq(workoutExercises.workoutId, workoutId))
+        .orderBy(desc(workoutExercises.position))
+        .limit(1);
+      pos = nextNumber(last?.position, 0);
+    }
 
-  const pos = position ?? existing.length;
+    const [we] = await tx
+      .insert(workoutExercises)
+      .values({
+        workoutId,
+        exerciseId: exercise.id,
+        exerciseNameSnapshot: exercise.name,
+        position: pos,
+      })
+      .returning();
 
-  const [we] = await db
-    .insert(workoutExercises)
-    .values({
-      workoutId,
-      exerciseId: exercise.id,
-      exerciseNameSnapshot: exercise.name,
-      position: pos,
-    })
-    .returning();
-
-  return { ...we, sets: [] };
+    return { ...we, sets: [] };
+  });
 }
 
 export async function removeExerciseFromWorkout(userId: string, workoutId: string, workoutExerciseId: string) {
-  await getActiveWorkout(userId, workoutId);
+  return db.transaction(async (tx) => {
+    await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-  const deleted = await db
-    .delete(workoutExercises)
-    .where(
-      and(
-        eq(workoutExercises.id, workoutExerciseId),
-        workoutExerciseInOwnedWorkout(userId, workoutId),
-      ),
-    )
-    .returning({ id: workoutExercises.id });
-  if (deleted.length === 0) throw notFound("Workout exercise");
-  return { success: true };
+    const deleted = await tx
+      .delete(workoutExercises)
+      .where(
+        and(
+          eq(workoutExercises.id, workoutExerciseId),
+          workoutExerciseInOwnedWorkout(userId, workoutId, tx),
+        ),
+      )
+      .returning({ id: workoutExercises.id });
+    if (deleted.length === 0) throw notFound("Workout exercise");
+    return { success: true };
+  });
 }
 
 export async function reorderExercises(userId: string, workoutId: string, items: { id: string; position: number }[]) {
-  await getActiveWorkout(userId, workoutId);
+  return db.transaction(async (tx) => {
+    await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-  const ids = items.map((item) => item.id);
-  if (new Set(ids).size !== ids.length) throw notFound("Workout exercise");
+    const ids = items.map((item) => item.id);
+    if (new Set(ids).size !== ids.length) throw notFound("Workout exercise");
+    const positions = items.map((item) => item.position);
+    if (positions.some((position) => !Number.isInteger(position)) || new Set(positions).size !== positions.length) {
+      throw invalidReorder();
+    }
 
-  const found = await db
-    .select({ id: workoutExercises.id })
-    .from(workoutExercises)
-    .where(
-      and(
-        inArray(workoutExercises.id, ids),
-        workoutExerciseInOwnedWorkout(userId, workoutId),
-      ),
-    );
-  if (found.length !== ids.length) throw notFound("Workout exercise");
-
-  for (const item of items) {
-    await db
-      .update(workoutExercises)
-      .set({ position: item.position })
+    const rows = await tx
+      .select({ id: workoutExercises.id, position: workoutExercises.position })
+      .from(workoutExercises)
       .where(
         and(
-          eq(workoutExercises.id, item.id),
-          workoutExerciseInOwnedWorkout(userId, workoutId),
+          eq(workoutExercises.workoutId, workoutId),
+          workoutExerciseInOwnedWorkout(userId, workoutId, tx),
         ),
       );
-  }
-  return { success: true };
+    const ownedIds = new Set(rows.map((row) => row.id));
+    if (items.some((item) => !ownedIds.has(item.id))) throw notFound("Workout exercise");
+
+    const temporary = temporaryPositions(rows.map((row) => row.position), positions);
+
+    for (let index = 0; index < items.length; index++) {
+      const updated = await tx
+        .update(workoutExercises)
+        .set({ position: temporary[index] })
+        .where(and(eq(workoutExercises.id, items[index].id), eq(workoutExercises.workoutId, workoutId)))
+        .returning({ id: workoutExercises.id });
+      if (updated.length === 0) throw notFound("Workout exercise");
+    }
+
+    for (const item of items) {
+      const updated = await tx
+        .update(workoutExercises)
+        .set({ position: item.position })
+        .where(and(eq(workoutExercises.id, item.id), eq(workoutExercises.workoutId, workoutId)))
+        .returning({ id: workoutExercises.id });
+      if (updated.length === 0) throw notFound("Workout exercise");
+    }
+    return { success: true };
+  });
 }
 
 export async function addSet(userId: string, workoutId: string, workoutExerciseId: string, data: { reps?: number; weightKg?: number; completed?: boolean }) {
-  await getActiveWorkout(userId, workoutId);
+  return db.transaction(async (tx) => {
+    await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-  const [exercise] = await db
-    .select({ id: workoutExercises.id })
-    .from(workoutExercises)
-    .where(
-      and(
-        eq(workoutExercises.id, workoutExerciseId),
-        workoutExerciseInOwnedWorkout(userId, workoutId),
-      ),
-    )
-    .limit(1);
-  if (!exercise) throw notFound("Workout exercise");
+    const [exercise] = await tx
+      .select({ id: workoutExercises.id })
+      .from(workoutExercises)
+      .where(
+        and(
+          eq(workoutExercises.id, workoutExerciseId),
+          workoutExerciseInOwnedWorkout(userId, workoutId, tx),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!exercise) throw notFound("Workout exercise");
 
-  const existingSets = await db
-    .select()
-    .from(workoutSets)
-    .where(eq(workoutSets.workoutExerciseId, workoutExerciseId))
-    .orderBy(workoutSets.setNumber);
+    const [last] = await tx
+      .select({ setNumber: workoutSets.setNumber })
+      .from(workoutSets)
+      .where(eq(workoutSets.workoutExerciseId, workoutExerciseId))
+      .orderBy(desc(workoutSets.setNumber))
+      .limit(1);
 
-  const setNumber = existingSets.length + 1;
+    const [set] = await tx
+      .insert(workoutSets)
+      .values({
+        workoutExerciseId,
+        setNumber: nextNumber(last?.setNumber, 1),
+        reps: data.reps ?? null,
+        // numeric columns flow as strings through drizzle; boundary converts
+        weightKg: data.weightKg != null ? String(data.weightKg) : null,
+        completed: data.completed ?? false,
+      })
+      .returning();
 
-  const [set] = await db
-    .insert(workoutSets)
-    .values({
-      workoutExerciseId,
-      setNumber,
-      reps: data.reps ?? null,
-      // numeric columns flow as strings through drizzle; boundary converts
-      weightKg: data.weightKg != null ? String(data.weightKg) : null,
-      completed: data.completed ?? false,
-    })
-    .returning();
-
-  return set;
+    return set;
+  });
 }
 
 export async function updateSet(userId: string, workoutId: string, setId: string, data: { reps?: number; weightKg?: number; completed?: boolean }) {
@@ -244,19 +290,21 @@ export async function updateSet(userId: string, workoutId: string, setId: string
 }
 
 export async function removeSet(userId: string, workoutId: string, setId: string) {
-  await getActiveWorkout(userId, workoutId);
+  return db.transaction(async (tx) => {
+    await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-  const deleted = await db
-    .delete(workoutSets)
-    .where(
-      and(
-        eq(workoutSets.id, setId),
-        workoutSetInOwnedWorkout(userId, workoutId),
-      ),
-    )
-    .returning({ id: workoutSets.id });
-  if (deleted.length === 0) throw notFound("Workout set");
-  return { success: true };
+    const deleted = await tx
+      .delete(workoutSets)
+      .where(
+        and(
+          eq(workoutSets.id, setId),
+          workoutSetInOwnedWorkout(userId, workoutId, tx),
+        ),
+      )
+      .returning({ id: workoutSets.id });
+    if (deleted.length === 0) throw notFound("Workout set");
+    return { success: true };
+  });
 }
 
 export async function completeWorkout(userId: string, workoutId: string) {

@@ -2,38 +2,35 @@ import { isoToDateOnly } from "@fitpal/shared";
 import { db } from "../db";
 import { workouts, workoutExercises, workoutSets, users } from "@fitpal/database";
 import { eq, and, gte, lt } from "drizzle-orm";
+import { addDays, assertTimezone, localDateKey, weekStart, zonedDayStart } from "../lib/timezone";
 
 export function getWeekBounds(date: Date, tz = "UTC") {
-  // Get start of week (Monday) in UTC approximation - for simplicity use UTC
-  // In production, use proper TZ handling
-  const d = new Date(date);
-  const day = d.getDay(); // 0 Sun, 1 Mon
-  const diff = day === 0 ? -6 : 1 - day; // get to Monday
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() + diff);
-  const start = new Date(d);
-  const end = new Date(d);
-  end.setDate(end.getDate() + 7);
-  return { start, end };
+  const timezone = assertTimezone(tz);
+  const startKey = weekStart(localDateKey(date, timezone));
+  return {
+    start: zonedDayStart(startKey, timezone),
+    end: zonedDayStart(addDays(startKey, 7), timezone),
+  };
 }
 
 function kgToLb(kg: number) {
   return kg * 2.2046226218;
 }
 
-export async function getWeeklyProgress(userId: string, weekStartDate?: string) {
+export async function getWeeklyProgress(userId: string, weekStartDate?: string, requestedTimezone?: string) {
   // users holds the canonical preferences; profiles keeps legacy columns.
   const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   const weightUnit = user?.unitSystem === "imperial" ? "lb" : "kg";
-  const tz = user?.timezone || "UTC";
+  const timezone = requestedTimezone ? assertTimezone(requestedTimezone) : assertTimezone(user?.timezone ?? "UTC");
 
-  const baseDate = weekStartDate ? new Date(weekStartDate) : new Date();
-  const { start, end } = getWeekBounds(baseDate, tz);
+  const startKey = weekStart(weekStartDate ?? localDateKey(new Date(), timezone));
+  const endKey = addDays(startKey, 7);
+  const start = zonedDayStart(startKey, timezone);
+  const end = zonedDayStart(endKey, timezone);
 
   // Previous week
-  const prevStart = new Date(start);
-  prevStart.setDate(prevStart.getDate() - 7);
-  const prevEnd = new Date(start);
+  const prevStart = zonedDayStart(addDays(startKey, -7), timezone);
+  const prevEnd = start;
 
   // Get completed workouts in current week
   const currentWorkouts = await db
@@ -54,7 +51,7 @@ export async function getWeeklyProgress(userId: string, weekStartDate?: string) 
 
   for (const workout of currentWorkouts) {
     if (workout.completedAt) {
-      trainingDays.add(workout.completedAt.toISOString().split("T")[0]);
+      trainingDays.add(localDateKey(workout.completedAt, timezone));
     }
 
     const exs = await db.select().from(workoutExercises).where(eq(workoutExercises.workoutId, workout.id));
@@ -102,10 +99,10 @@ export async function getWeeklyProgress(userId: string, weekStartDate?: string) 
   }));
 
   return {
-    weekStart: isoToDateOnly(start),
-    weekEnd: isoToDateOnly(new Date(end.getTime() - 1)),
+    weekStart: isoToDateOnly(startKey),
+    weekEnd: isoToDateOnly(addDays(startKey, 6)),
     weightUnit,
-    timezone: tz,
+    timezone,
     current: {
       completedWorkouts: currentWorkouts.length,
       activeDays: trainingDays.size,
