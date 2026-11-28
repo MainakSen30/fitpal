@@ -87,8 +87,7 @@ routines.post("/:id/exercises", zValidator("json", z.object({
     const ex = await addExerciseToRoutine(userId, id, body);
     return c.json({ exercise: ex }, 201);
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
@@ -125,8 +124,7 @@ routines.post("/:id/start", async (c) => {
     const workout = await startWorkoutFromRoutine(userId, id);
     return c.json({ workout }, 201);
   } catch (e) {
-    const message = e instanceof Error ? e.message : "Failed";
-    return c.json({ error: message }, 400);
+    return errorResponse(c, e);
   }
 });
 
