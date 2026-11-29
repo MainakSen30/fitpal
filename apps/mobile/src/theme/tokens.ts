@@ -39,6 +39,7 @@ export const colors = {
 /** Dark auth palette; the legacy colors above are used by other screens. */
 export const authColors = {
   background: '#2A0812',
+  wine700: '#4A1424',
   field: 'rgba(247, 240, 228, 0.06)',
   fieldInset: '#360B19',
   ink: '#F7F0E4',
