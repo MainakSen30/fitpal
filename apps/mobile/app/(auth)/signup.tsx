@@ -11,6 +11,7 @@ import {
   AuthFooter,
   AuthHeading,
   AuthPasswordField,
+  AuthPhoneField,
   AuthScreen,
 } from "../../src/components/auth/AuthUI";
 import { ScreenEntrance } from "../../src/components/ui/ScreenEntrance";
@@ -61,7 +62,7 @@ export default function SignupScreen() {
     formState: { errors },
   } = useForm<SignupFormValues>({
     resolver: zodResolver(signupSchema),
-    defaultValues: { verificationChannel: "email" },
+    defaultValues: { countryCode: "", phone: "", verificationChannel: "email" },
   });
 
   useEffect(() => {
@@ -185,21 +186,25 @@ export default function SignupScreen() {
 
           <Controller
             control={control}
-            name="phone"
-            render={({ field: { onChange, value, onBlur } }) => (
-              <AuthField
-                inputRef={phoneRef}
-                label="Phone"
-                placeholder="+14155550123"
-                value={value}
-                onChangeText={onChange}
-                onBlur={onBlur}
-                autoCapitalize="none"
-                autoComplete="tel"
-                keyboardType="phone-pad"
-                returnKeyType="next"
-                onSubmitEditing={() => passwordRef.current?.focus()}
-                error={errors.phone?.message}
+            name="countryCode"
+            render={({
+              field: { value: countryCode, onChange: onCountryChange },
+            }) => (
+              <Controller
+                control={control}
+                name="phone"
+                render={({ field: { onChange, value, onBlur } }) => (
+                  <AuthPhoneField
+                    inputRef={phoneRef}
+                    countryCode={countryCode}
+                    onCountryChange={onCountryChange}
+                    phone={value}
+                    onPhoneChange={onChange}
+                    onBlur={onBlur}
+                    onSubmitEditing={() => passwordRef.current?.focus()}
+                    error={errors.countryCode?.message ?? errors.phone?.message}
+                  />
+                )}
               />
             )}
           />
