@@ -7,7 +7,7 @@ import {
   signupSchema,
   toRegisterInput,
   type SignupActions,
-} from '../../src/lib/signup';
+} from '../src/lib/signup';
 
 const post = mock<SignupActions['post']>(async () => ({ status: 202, data: { verificationRequired: true } }));
 const storage = {

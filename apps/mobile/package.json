@@ -9,7 +9,7 @@
     "android": "expo start --android",
     "ios": "expo start --ios",
     "web": "expo start --web",
-    "lint": "biome lint app/ src/",
+    "lint": "biome lint app/ src/ tests/",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

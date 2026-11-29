@@ -7,8 +7,8 @@ import {
   resetSignupCoordinatorForTests,
   type AcceptedPendingSignup,
   type SignupActions,
-} from '../../src/lib/signup';
-import type { PendingSignupRecord } from '../../src/lib/signup-storage';
+} from '../src/lib/signup';
+import type { PendingSignupRecord } from '../src/lib/signup-storage';
 
 Object.assign(globalThis, { __DEV__: false });
 
@@ -20,7 +20,7 @@ const secureStore = {
 
 mock.module('expo-secure-store', () => ({ default: secureStore, ...secureStore }));
 
-type SignupStorageModule = typeof import('../../src/lib/signup-storage');
+type SignupStorageModule = typeof import('../src/lib/signup-storage');
 let signupStorage!: SignupStorageModule;
 
 const NOW = 1_700_000_000_000;
@@ -46,7 +46,7 @@ const ACCEPTED: AcceptedPendingSignup = {
 const RECORD: PendingSignupRecord = { pending: ACCEPTED, createdAt: NOW, updatedAt: NOW };
 
 beforeAll(async () => {
-  signupStorage = await import('../../src/lib/signup-storage');
+  signupStorage = await import('../src/lib/signup-storage');
 });
 
 beforeEach(() => {
