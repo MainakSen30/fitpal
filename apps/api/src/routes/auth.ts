@@ -4,8 +4,6 @@ import { zValidator, type Hook } from "@hono/zod-validator";
 import {
   createSession,
   destroySession,
-  sendPasswordResetEmail,
-  resetPassword,
   deleteAccount,
   sendOtp,
   verifyOtp,
@@ -28,8 +26,8 @@ import {
   passwordLoginSchema,
   recoveryResetSchema,
   recoverySendSchema,
+  recoveryVerifySchema,
   signupRegistrationSchema,
-  MAX_PASSWORD,
   MAX_TOKEN,
 } from "../validators/auth";
 import { requireAuth, sessionTokenFromRequest, type AuthEnv } from "../middleware/requireAuth";
@@ -296,8 +294,9 @@ export function createAuthRoutes(
     }
   });
 
-  // Code-based recovery. Both endpoints are intentionally generic: send never
-  // creates a session and reset never logs the user in.
+  // Code-based recovery. The identifier only locates the account; delivery is
+  // always to its verified email. Verification issues a separate reset grant,
+  // and only the reset step changes the password. None of these create a session.
   auth.post("/recovery/send", zValidator("json", recoverySendSchema), async (c) => {
     if (!(await allowIp(c, "lookup"))) return c.json({ success: true });
     try {
@@ -308,48 +307,45 @@ export function createAuthRoutes(
     return c.json({ success: true });
   });
 
+  auth.post("/recovery/verify", zValidator("json", recoveryVerifySchema), async (c) => {
+    if (!(await allowIp(c, "verify"))) {
+      return errorResponse(c, new ApiError("Too many requests. Please try again later.", 429, {
+        code: CODES.RATE_LIMITED,
+        retryAfterSeconds: ipRateLimitRetryAfterSeconds(new Date()),
+      }));
+    }
+    try {
+      const { identifier, otp } = c.req.valid("json");
+      return c.json(await recovery.verifyCode(identifier, otp, clientIpFromRequest(c)));
+    } catch (e) {
+      return errorResponse(c, e);
+    }
+  });
+
   auth.post("/recovery/reset", zValidator("json", recoveryResetSchema), async (c) => {
-    if (!(await allowIp(c, "lookup"))) {
-      return errorResponse(c, new ApiError("Too many requests. Please try again later.", 429));
+    if (!(await allowIp(c, "verify"))) {
+      return errorResponse(c, new ApiError("Too many requests. Please try again later.", 429, {
+        code: CODES.RATE_LIMITED,
+        retryAfterSeconds: ipRateLimitRetryAfterSeconds(new Date()),
+      }));
     }
     try {
-      const { identifier, code, newPassword } = c.req.valid("json");
-      await recovery.resetPassword(identifier, code, newPassword, clientIpFromRequest(c));
+      const { resetToken, newPassword } = c.req.valid("json");
+      await recovery.resetPassword(resetToken, newPassword);
       return c.json({ success: true });
     } catch (e) {
       return errorResponse(c, e);
     }
   });
 
-  // Deprecated legacy link flow, kept temporarily for existing mobile clients.
-  auth.post("/forgot-password", zValidator("json", z.object({
-    email: z.string().email().max(320),
-  })), async (c) => {
-    if (!(await allowIp(c, "lookup"))) return c.json({ success: true });
-    try {
-      const { email } = c.req.valid("json");
-      await sendPasswordResetEmail(email);
-    } catch {
-      // Same generic answer as recovery/send; never reveal account state.
-    }
-    return c.json({ success: true });
-  });
-
-  auth.post("/reset-password", zValidator("json", z.object({
-    token: z.string().min(1).max(MAX_TOKEN),
-    password: z.string().min(8).max(MAX_PASSWORD),
-  })), async (c) => {
-    if (!(await allowIp(c, "lookup"))) {
-      return errorResponse(c, new ApiError("Too many requests. Please try again later.", 429));
-    }
-    try {
-      const { token, password } = c.req.valid("json");
-      await resetPassword(token, password);
-      return c.json({ success: true });
-    } catch (e) {
-      return errorResponse(c, e);
-    }
-  });
+  // The email-link flow is gone. Keep the paths so stale clients get a clear
+  // protocol response instead of a 404 that looks like a bad route.
+  const linkFlowGone = (c: Parameters<typeof errorResponse>[0]) =>
+    errorResponse(c, new ApiError("Password reset links are no longer supported", 410, {
+      code: CODES.RECOVERY_LINK_FLOW_DISABLED,
+    }));
+  auth.post("/forgot-password", linkFlowGone);
+  auth.post("/reset-password", linkFlowGone);
 
   // Logout
   auth.post("/logout", async (c) => {

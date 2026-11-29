@@ -249,7 +249,7 @@ Never commit `.env` files. Values below are names, purposes, and documented loca
 | `SMTP_PASSWORD` | SMTP app password | When email is sent; production requires it | Obtain from your Google Account security settings |
 | `EMAIL_FROM` | From identity for email | When email is sent; production requires it | Set a real identity for your deployment |
 | `REPLY_TO` | Reply-to identity | Optional locally; required in production | Falls back to `EMAIL_FROM` at runtime |
-| `CLIENT_URL` | Fixed web redirect destination and reset-link origin | Required for Google OAuth/reset links and production | `http://localhost:3002`; production requires HTTPS |
+| `CLIENT_URL` | Fixed web redirect destination | Required for Google OAuth and production | `http://localhost:3002`; production requires HTTPS |
 | `CORS_ORIGIN` | Comma-separated browser origins allowed with credentials | Optional locally; required in production | `http://localhost:3000,http://localhost:3002`; wildcards are rejected |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID | Required for Google sign-in | Register an OAuth client in Google Cloud Console |
 | `GOOGLE_CLIENT_SECRET` | Google OAuth client secret | Required for Google sign-in | Obtain from Google Cloud Console; never commit it |
@@ -400,10 +400,11 @@ All groups below are mounted under `/api/v1` in `apps/api/src/app.ts`. Domain gr
 | GET | `/api/v1/auth/google` | Begin Google OAuth | Public |
 | GET | `/api/v1/auth/google/callback` | Complete browser OAuth callback | Public |
 | POST | `/api/v1/auth/google/exchange` | Exchange one-time mobile code for session token | Public |
-| POST | `/api/v1/auth/recovery/send` | Send password-recovery OTP | Public |
-| POST | `/api/v1/auth/recovery/reset` | Verify recovery OTP and set password | Public |
-| POST | `/api/v1/auth/forgot-password` | Legacy reset-link request | Public |
-| POST | `/api/v1/auth/reset-password` | Legacy token reset | Public |
+| POST | `/api/v1/auth/recovery/send` | Send password-recovery OTP to the account's verified email | Public |
+| POST | `/api/v1/auth/recovery/verify` | Verify recovery OTP and issue a single-use reset grant | Public |
+| POST | `/api/v1/auth/recovery/reset` | Consume reset grant and set password | Public |
+| POST | `/api/v1/auth/forgot-password` | Disabled legacy reset-link request (410) | Public |
+| POST | `/api/v1/auth/reset-password` | Disabled legacy token reset (410) | Public |
 | POST | `/api/v1/auth/logout` | Revoke session and clear cookie | Session-optional |
 | DELETE | `/api/v1/auth/account` | Delete account and revoke session | Required |
 | GET | `/api/v1/auth/me` | Current user, or `{ "user": null }` | Session-optional |
@@ -424,12 +425,12 @@ All groups below are mounted under `/api/v1` in `apps/api/src/app.ts`. Domain gr
 | Login | `POST /api/v1/auth/login` accepts an email or E.164 phone identifier with a bcrypt password and creates a session. |
 | OTP | Six-digit codes with 10-minute TTL, 60-second resend cooldown, five sends/hour, five attempts, and a one-hour lock. OTP HMAC uses `OTP_PEPPER`. |
 | Google OAuth | Server-owned state/nonce in Redis, Google ID-token verification, browser callback with session cookie, and mobile one-time exchange. Tokens are never returned in deep-link URLs. |
-| Password recovery | `/recovery/send` and `/recovery/reset` are the current code-based flow. Legacy reset-link routes remain mounted. |
+| Password recovery | `/recovery/send` → `/recovery/verify` → `/recovery/reset` is the current code-based flow: OTP to the account's verified email, then a single-use reset grant. Legacy reset-link routes return `410`. |
 | Web session | `session` cookie: `HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800`. Browser mutations must echo the `csrf_token` cookie in `X-CSRF-Token`. |
 | Mobile session | Login/Google exchange returns a token stored as `auth_token` in Expo SecureStore. Requests send `Authorization: Bearer <token>`; valid Bearer requests are exempt from CSRF. |
 | Session invalidation | Sessions live in Redis with a 7-day TTL. A `sessionVersion` column invalidates older sessions after password changes or account deletion. |
 
-The API supports these flows; the web UI does not yet consume them. Mobile login/signup/forgot-password screens are wired, but the current `/register` response contract and the mobile signup screen are not fully aligned.
+The API supports these flows; the web UI does not yet consume them. Mobile login/signup screens are wired, but the current `/register` response contract and the mobile signup screen are not fully aligned. The mobile Forgot Password screen still targets the disabled link route and needs rebuilding around the grant flow.
 
 ## Testing and quality checks
 

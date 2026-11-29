@@ -54,13 +54,17 @@ export const otpVerifySchema = z.object({
     message: "email_verification requires email",
   });
 
-/** Recovery never accepts a channel, purpose, token or session in the request. */
+/** Recovery never accepts a destination email, channel, purpose or session. */
 export const recoverySendSchema = z.object({
   identifier: z.string().trim().min(1).max(MAX_IDENTIFIER),
 });
 
-export const recoveryResetSchema = z.object({
+export const recoveryVerifySchema = z.object({
   identifier: z.string().trim().min(1).max(MAX_IDENTIFIER),
-  code: z.string().regex(/^\d{6}$/),
+  otp: z.string().regex(/^\d{6}$/),
+});
+
+export const recoveryResetSchema = z.object({
+  resetToken: z.string().trim().min(1).max(MAX_TOKEN),
   newPassword: z.string().min(8).max(MAX_PASSWORD),
 });

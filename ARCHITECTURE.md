@@ -551,8 +551,11 @@ fitpal/
 | POST | `/api/v1/auth/login` | Login | No |
 | POST | `/api/v1/auth/logout` | Logout | Yes |
 | POST | `/api/v1/auth/refresh` | Refresh token | Yes |
-| POST | `/api/v1/auth/forgot-password` | Send reset email | No |
-| POST | `/api/v1/auth/reset-password` | Reset password | No |
+| POST | `/api/v1/auth/recovery/send` | Send recovery OTP to verified email | No |
+| POST | `/api/v1/auth/recovery/verify` | Verify OTP, issue single-use reset grant | No |
+| POST | `/api/v1/auth/recovery/reset` | Consume grant, set password, revoke sessions | No |
+| POST | `/api/v1/auth/forgot-password` | Disabled legacy reset-link request (410) | No |
+| POST | `/api/v1/auth/reset-password` | Disabled legacy token reset (410) | No |
 | **Users** | | | |
 | GET | `/api/v1/users/me` | Current user profile | Yes |
 | PATCH | `/api/v1/users/me` | Update profile | Yes |

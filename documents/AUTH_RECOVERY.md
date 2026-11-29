@@ -1,16 +1,16 @@
-# FitPal account recovery (Phase 6, backend only)
+# FitPal account recovery (backend only)
 
-Phase 6 adds code-based password recovery for existing password accounts. It is a
-backend-only change: no web or mobile screens were added or modified. The login and
-recovery screens will be designed together in a later phase once the contracts are
-stable.
+Password recovery is a backend-only, verified-email-only OTP flow. No web or mobile
+screens were added or modified for it; the existing mobile "Forgot Password" screen still
+posts to the now-disabled link endpoint and must be redesigned in a later phase.
 
 The implementation lives in:
 
-- `apps/api/src/services/recovery.ts` — eligibility, server-derived OTP scope, reset orchestration.
-- `apps/api/src/services/otp/engine.ts` — the Phase 3 engine, extended with an optional caller transaction.
-- `apps/api/src/services/auth.ts` — session versioning, legacy token reset, password/version update helper.
+- `apps/api/src/services/recovery.ts` — eligibility, server-derived OTP scope, reset grant issuance/consumption, reset orchestration.
+- `apps/api/src/services/otp/engine.ts` — the shared OTP state machine.
+- `apps/api/src/services/auth.ts` — `applyPasswordChange()`, session versioning and cache.
 - `apps/api/src/routes/auth.ts` and `apps/api/src/validators/auth.ts` — HTTP contracts.
+- `apps/api/src/services/email/templates/password-recovery-code.ts` — recovery code email template.
 - `packages/database/src/migrations/0011_famous_colonel_america.sql` — additive `users.session_version` column.
 
 See [`AUTH_LOGIN_MATRIX.md`](./AUTH_LOGIN_MATRIX.md) for login/IP-trust behavior and
@@ -18,21 +18,21 @@ See [`AUTH_LOGIN_MATRIX.md`](./AUTH_LOGIN_MATRIX.md) for login/IP-trust behavior
 
 ## Eligibility and account-security decision
 
-An account is recoverable only when **all** of these are true:
+The identifier only locates the account; it is never a delivery destination. An account
+is recoverable only when **all** of these are true:
 
-1. the normalized identifier resolves to an existing user;
+1. the normalized identifier (email or E.164 phone) resolves to an existing user;
 2. the user already has a password hash;
-3. the exact contact supplied by the caller is verified — `emailVerified` for email,
-   `phoneVerified` for phone.
+3. the user's **stored email is verified**.
 
-A verified email never makes an unverified phone eligible, and a verified phone never
-makes an unverified email eligible. Pending signup accounts cannot use recovery through
-an unverified contact.
+If a phone number is used as the identifier, that phone must also be verified. The OTP is
+always sent to the user's stored, verified email address. A client-supplied `email`,
+`destination`, `channel`, `purpose`, or reset token is ignored.
 
-Google-only accounts (`passwordHash = null`) are deliberately **ineligible** even when
-their email is verified. Recovery never creates a password for an OAuth-only account;
-upgrading such an account must be an explicit future product/security decision. This
-preserves the Phase 5 account-security model.
+A verified email never makes an unverified phone eligible, and no recovery OTP is ever
+sent by SMS. Pending signup accounts cannot use recovery. Google-only accounts
+(`passwordHash = null`) are deliberately ineligible even with a verified email: recovery
+never creates a password for an OAuth-only account.
 
 ## API contracts
 
@@ -47,102 +47,130 @@ Content-Type: application/json
 
 `identifier` uses the same server-side normalization as login: email addresses are
 trimmed and lowercased; phone numbers are normalized to E.164. The client never sends a
-channel, OTP purpose, token, or session.
+destination, OTP purpose, token, or session.
 
-Response for **every** identifier, including unknown, unverified, Google-only, pending,
-rate-limited, and delivery-failed cases:
+Response for **every** identifier, including unknown, ineligible, rate-limited, and
+delivery-failed cases:
 
 ```json
 { "success": true }
 ```
 
 No `Set-Cookie`, token, OTP, challenge ID, account data, or internal error is returned.
-No session is created. Ineligible identifiers do not create an OTP challenge.
+No session is created and no challenge is created for an ineligible identifier.
 
-### Reset the password
+### Verify the code and receive a reset grant
+
+```http
+POST /api/v1/auth/recovery/verify
+Content-Type: application/json
+
+{ "identifier": "user@example.com", "otp": "123456" }
+```
+
+Success returns a separate, single-use grant; it does **not** change the password,
+create a session, or set a cookie:
+
+```json
+{ "verified": true, "resetToken": "<base64url>", "expiresIn": 600 }
+```
+
+`resetToken` is 32 random bytes encoded as base64url (43 characters) and is valid for
+10 minutes. Failure is generic and never names the account, contact, purpose, or engine
+status:
+
+```json
+{ "error": "Invalid or expired recovery code", "code": "OTP_INVALID_OR_EXPIRED" }
+```
+
+A locked state returns `400` with `OTP_LOCKED`; throttled requests return `429` with
+`RATE_LIMITED`.
+
+### Reset the password with the grant
 
 ```http
 POST /api/v1/auth/recovery/reset
 Content-Type: application/json
 
-{
-  "identifier": "user@example.com",
-  "code": "123456",
-  "newPassword": "at-least-8-characters"
-}
+{ "resetToken": "<base64url>", "newPassword": "at-least-8-characters" }
 ```
 
-Success:
+`newPassword` must be 8–128 characters. Success:
 
 ```json
 { "success": true }
 ```
 
-Failure is generic and never names the account, contact, purpose, or engine status:
+Failure returns `400`:
 
 ```json
-{ "error": "Invalid or expired recovery request" }
+{ "error": "Invalid or expired reset grant", "code": "RESET_GRANT_INVALID" }
 ```
 
-The reset endpoint never creates a session, sets a cookie, or returns a token. Both
-endpoints use `ApiError`/`errorResponse`; unexpected failures become
+The reset endpoint never creates a session, sets a cookie, or signs the user in. Unknown,
+expired, already-used, and wrong-purpose tokens all produce the same grant error.
+Endpoints use `ApiError`/`errorResponse`; unexpected failures become
 `500 { error: "Unexpected server error" }` rather than raw database or SMTP errors.
 
-## Purpose and channel mapping
+## OTP scope and delivery
 
-Purposes are derived on the server and bound into the OTP HMAC by the Phase 3 engine.
+The engine purpose is always `password_recovery`, bound into the stored HMAC together
+with challenge ID, user ID, destination, channel, and purpose. Signup, later
+verification, and OTP login use different purposes, so a code from those flows cannot be
+used here even if it is copied into this endpoint. The recovery state is separate from
+signup/continuation state.
 
-| Identifier | Channel | Engine purpose | Delivery template |
-| --- | --- | --- | --- |
-| Verified email | `email` | `password_recovery` | `password-recovery-code.ts` |
-| Verified phone | `sms` | `phone_password_recovery` | `templates/otp-sms.ts` (password-recovery copy) |
+Recovery reuses the shared OTP engine unchanged for its policy:
 
-`phone_password_recovery` is a new SMS-specific engine purpose. It cannot be used for
-signup, later verification, email login, phone login, or email recovery, and codes from
-those purposes cannot reset a password. The HMAC binds challenge ID, user ID, normalized
-destination, channel, and purpose, so purpose crossover fails even if a code is copied
-into another endpoint.
-
-## Abuse protection and delivery
-
-Recovery reuses the Phase 3 OTP engine unchanged for state:
-
-- six-digit codes;
+- six-digit codes, hashed with `OTP_PEPPER` (never stored in plaintext);
 - 10-minute expiry;
 - 60-second resend cooldown;
 - five sends per rolling hour;
 - five wrong attempts before a one-hour lock;
+- only the latest code is active;
 - best-effort Redis IP limits with the Phase 5 trusted-IP rules.
 
-Wrong attempts and locks are committed even when the overall reset request fails. A
-successful OTP consume is rolled back if the password/version update fails. Password
-login remains available while a recovery OTP is locked.
+Wrong attempts and locks are committed even when the overall verify request fails.
+Password login remains available while a recovery OTP is locked. Email uses the existing
+Gmail SMTP abstraction and the dedicated recovery code template, which contains the
+code, its 10-minute expiry, "never share it" and "ignore if you did not request this"
+wording, and no reset link. Tests inject in-memory senders and never contact providers.
+A delivery failure leaves no usable OTP and still produces the generic `{ success: true }`
+response.
 
-Email uses the existing Gmail SMTP abstraction and the dedicated password-recovery code
-template. SMS uses the existing delivery abstraction and mock provider. The mock returns
-`status: "mock"` and never counts as delivered: no active recovery challenge is created,
-and the service reports `not_delivered` internally. The HTTP answer stays generic for
-enumeration resistance; documentation and operators must not treat it as proof of SMS
-delivery. Tests inject in-memory email/SMS senders and never contact real providers.
+## Reset grant
+
+On successful verification a fresh 32-byte token is generated and only its hash is
+stored in `passwordResetTokens`:
+
+```
+tokenHash = HMAC-SHA256(OTP_PEPPER, "password-reset-grant\0" + token)
+```
+
+The grant purpose prefix keeps it distinct from every OTP and from legacy link tokens,
+which were plain SHA-256 hashes. The grant expires after 10 minutes. It is claimed with
+a conditional `UPDATE ... WHERE usedAt IS NULL AND expiresAt > now() RETURNING userId`,
+so concurrent use, replay, and expiry all fail closed. Consuming a grant also supersedes
+any remaining active `password_recovery` challenges for that user.
 
 ## Atomicity
 
-Password reset has no separate grant step. `POST /recovery/reset` performs the whole
-credential change in one PostgreSQL transaction:
+The verify and reset steps are deliberately separate. Verification consumes the OTP in
+the engine and then inserts the grant. The password change happens only in the reset
+step:
 
-1. resolve and verify scope inside the OTP engine;
-2. lock the verification-state row (`SELECT ... FOR UPDATE`);
-3. compare the HMAC in constant time;
-4. condition-consume the active challenge (`WHERE status = 'active'`);
-5. update `users.password_hash`;
-6. increment `users.session_version`;
-7. commit.
+1. reject impossible grants before hashing;
+2. bcrypt-hash the new password outside the transaction;
+3. in one PostgreSQL transaction: conditionally claim the grant, supersede active
+   recovery challenges, update `users.password_hash`, and increment
+   `users.session_version` via `applyPasswordChange()`;
+4. update the advisory Redis version cache after commit.
 
-The new password is bcrypt-hashed **before** the transaction, so no row lock is held
-during hashing. Any failure after OTP verification rolls back the OTP consume, password
-change, and version increment together. Concurrent resets serialize on the OTP state
-row; only one can consume a challenge. Failed attempts are intentionally returned to the
-caller without throwing inside the transaction so their counts and locks persist.
+Concurrently submitted resets serialize on the conditional grant claim; only one can
+change the password. Any failure in the transaction rolls back the grant claim,
+challenge supersession, password change, and version increment together. A stale or
+failed Redis cache write cannot keep an old session valid because validation reads
+PostgreSQL.
 
 ## Session invalidation
 
@@ -152,78 +180,41 @@ session revocation; Redis is only session storage plus an advisory version cache
 
 - `createSession()` loads the user from PostgreSQL, requires a live row with at least one
   verified contact, and stores the current `users.session_version` in the session record.
-  A pending account (both contacts unverified), a deleted user, or a malformed user row
-  never gets a session. Google accounts with `emailVerified = true` and a null phone are
-  eligible.
 - `validateSession()` reads the Redis session record, then reads the user row and current
-  version from PostgreSQL on every request. It rejects a missing session, a malformed
-  session record, a nonexistent or ineligible user, a version mismatch, and a malformed
-  or negative stored version.
-- Legacy sessions without an explicit version are accepted only while the authoritative
-  version is still `0`. They are rejected after any revocation, so compatibility cannot
-  bypass revocation.
-- Redis session-store failures fail closed. PostgreSQL read failures also fail closed
-  without deleting the Redis session record, so a transient database outage does not
-  destroy otherwise valid sessions.
-- Password changes increment the version in the same transaction as the password hash.
-  The new version is still written to the 60-second Redis cache after commit, but a
-  failed write or a stale cached value cannot keep an old session valid because
-  validation reads PostgreSQL.
-- `deleteAccount()` clears the version cache as best effort. A deleted user is rejected
-  by the database-backed validation even if a stale cache entry remains.
-- `requireAuth` and `/auth/me` rely on that single validation path; they no longer repeat
-  the pending-account query.
+  version from PostgreSQL on every request, rejecting missing or ineligible users and
+  version mismatches.
+- Password changes increment the version in the same transaction as the password hash,
+  so every session for that user is invalidated. Other users keep working sessions.
+- `deleteAccount()` clears the version cache as best effort.
+- The Redis cache key is `session:version:<sha256(userId)>`, so no raw identifier appears
+  in Redis keys.
 
-Only old sessions for the affected user are rejected; other users keep working sessions.
-The Redis cache key is `session:version:<sha256(userId)>`, so no raw identifier appears
-in Redis keys. Version-cache failures emit a generic warning without identifiers,
-tokens, or connection details.
+No recovery endpoint creates a session or returns a cookie. A user whose password was
+reset must sign in again with the new password.
 
-The trade-off is one PostgreSQL read per authenticated request. This removes the
-Phase 6 race where a lost post-reset cache write could leave sessions valid for up to
-60 seconds. A request that read the pre-reset version before the reset committed may
-still complete; every validation that starts after the commit sees the new version.
+## Disabled email-link flow
 
-## Deprecated legacy link flow
+`POST /api/v1/auth/forgot-password` and `POST /api/v1/auth/reset-password` are disabled.
+They return `410` with:
 
-`POST /api/v1/auth/forgot-password` and `POST /api/v1/auth/reset-password` remain
-temporarily for existing clients and are marked deprecated in code and route comments.
-They are not the preferred recovery path.
+```json
+{ "error": "Password reset links are no longer supported", "code": "RECOVERY_LINK_FLOW_DISABLED" }
+```
 
-- `forgot-password` accepts `{ email }`, requires a verified email and an existing
-  password hash, and always returns `{ success: true }` from the route.
-- Tokens are two UUIDs concatenated, stored only as SHA-256 hashes, and expire after one
-  hour.
-- `reset-password` claims the token with a conditional `UPDATE ... WHERE usedAt IS NULL
-  AND expiresAt > now() RETURNING userId`, hashes outside the transaction, then updates
-  the password and session version in one transaction.
-- Reuse, expiry, and unknown tokens all return
-  `400 { error: "Invalid or expired reset token" }`.
-- No session is created and no user is logged in.
+The paths remain only so stale clients get a clear protocol response instead of a 404.
+No new reset links are emailed. The mobile Forgot Password screen still targets these
+routes and is therefore stale until the client is updated.
 
 ## Migrations
 
 Migration `0011_famous_colonel_america.sql` only adds
-`users.session_version integer NOT NULL DEFAULT 0`. The existing OTP purpose columns are
-text with a TypeScript enum, so `phone_password_recovery` needed no SQL change. No table
-was dropped, recreated, or reset.
-
-The migration was applied only to `fitpal_test` with `TEST_DATABASE_URL`. The dev
-database `fitpal` was not migrated and contains no `session_version` column. Apply the
-migration to any other environment explicitly during deployment.
-
-## Future SMS and provider setup
-
-SMS delivery has no real provider. `SMS_MODE=mock` never sends a real message and is
-rejected by production startup; `SMS_MODE=disabled` is the production-safe value and
-returns a configuration failure without activating an OTP. Before phone recovery can be
-used by real users, a production SMS provider must be added behind the existing
-`SmsProvider` interface in `apps/api/src/services/sms/`, with real delivery status
-reporting and no code or phone number in logs. The `phone_password_recovery` purpose and
-template are already wired, so the provider and its mode are the missing pieces.
+`users.session_version integer NOT NULL DEFAULT 0`. No new table or column was added for
+the OTP flow or the reset grant: `otpChallenges`, `otpVerificationStates`, and
+`passwordResetTokens` are reused. Apply migrations to any environment explicitly; the
+recovery tests used a fresh disposable database.
 
 ## Verification
 
-Focused recovery tests, the full API suite against `fitpal_test`, API typecheck/lint/build,
-database typecheck/lint, Drizzle validation, and `git diff --check` are run before the
-Phase 6 commit. See the final Phase 6 report for the recorded results.
+Focused recovery tests, the full API suite against a disposable PostgreSQL/Redis pair,
+API typecheck/lint, and `git diff --check` are run before handoff. See the final report
+for the recorded results.

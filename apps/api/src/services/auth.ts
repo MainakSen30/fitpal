@@ -1,14 +1,10 @@
-import { eq, and, gt, isNull, sql } from "drizzle-orm";
+import { eq, and, isNull, sql } from "drizzle-orm";
 import { db } from "../db";
 import { users, passwordResetTokens } from "@fitpal/database";
 import { redis } from "../lib/redis";
-import { ApiError } from "../lib/errors";
 import { hash } from "@node-rs/bcrypt";
 import crypto from "node:crypto";
-import {
-  EmailDeliveryError,
-  sendPasswordResetEmail as deliverPasswordResetEmail,
-} from "./email/email.service";
+import { EmailDeliveryError } from "./email/email.service";
 import { otpEngine } from "./otp/engine";
 import { isPendingSignupUser } from "./pending-account";
 import { loginService } from "./login";
@@ -18,13 +14,6 @@ const SESSION_DURATION = 7 * 24 * 60 * 60; // 7 days in seconds
 const SESSION_PREFIX = "session:";
 const SESSION_VERSION_PREFIX = "session:version:";
 const SESSION_VERSION_TTL = 60; // Short enough to self-heal a lost cache write.
-function requireEnv(key: string): string {
-  const value = process.env[key];
-  if (!value) {
-    throw new Error(`Missing required environment variable: ${key}`);
-  }
-  return value;
-}
 
 function hashToken(token: string) {
   return crypto.createHash("sha256").update(token).digest("hex");
@@ -189,81 +178,6 @@ export async function destroySession(sessionId: string): Promise<boolean> {
     console.warn("[session] session deletion failed");
     return false;
   }
-}
-
-export async function sendPasswordResetEmail(email: string) {
-  const normalized = email.trim().toLowerCase();
-  const [user] = await db
-    .select({
-      id: users.id,
-      name: users.name,
-      email: users.email,
-      emailVerified: users.emailVerified,
-      passwordHash: users.passwordHash,
-    })
-    .from(users)
-    .where(eq(users.email, normalized))
-    .limit(1);
-  // Verified email is the only legacy recovery channel. Google-only accounts
-  // stay passwordless instead of silently acquiring a password.
-  if (!user?.emailVerified || !user.passwordHash) {
-    return { success: true };
-  }
-
-  const token = crypto.randomUUID() + crypto.randomUUID();
-  const tokenHash = hashToken(token);
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000); // 1 hour
-
-  await db.insert(passwordResetTokens).values({
-    userId: user.id,
-    tokenHash,
-    expiresAt,
-  });
-
-  const resetUrl = `${requireEnv("CLIENT_URL").replace(/\/+$/, "")}/reset-password?token=${encodeURIComponent(token)}`;
-  await deliverPasswordResetEmail({ to: user.email, name: user.name, resetUrl });
-
-  return { success: true };
-}
-
-export async function resetPassword(token: string, newPassword: string) {
-  const tokenHash = hashToken(token);
-  const now = new Date();
-  // Reject impossible tokens before bcrypt; the conditional claim below stays authoritative.
-  const [candidate] = await db
-    .select({ userId: passwordResetTokens.userId })
-    .from(passwordResetTokens)
-    .where(and(
-      eq(passwordResetTokens.tokenHash, tokenHash),
-      isNull(passwordResetTokens.usedAt),
-      gt(passwordResetTokens.expiresAt, now),
-    ))
-    .limit(1);
-  if (!candidate) throw new ApiError("Invalid or expired reset token", 400);
-
-  // Bcrypt stays outside the transaction; no row lock is held while hashing.
-  const passwordHash = await hash(newPassword, 10);
-
-  const claimed = await db.transaction(async (tx) => {
-    const [row] = await tx
-      .update(passwordResetTokens)
-      .set({ usedAt: now })
-      .where(
-        and(
-          eq(passwordResetTokens.tokenHash, tokenHash),
-          isNull(passwordResetTokens.usedAt),
-          gt(passwordResetTokens.expiresAt, now),
-        ),
-      )
-      .returning({ userId: passwordResetTokens.userId });
-    if (!row) throw new ApiError("Invalid or expired reset token", 400);
-    const sessionVersion = await applyPasswordChange(tx, row.userId, passwordHash, now);
-    return { userId: row.userId, sessionVersion };
-  });
-
-  await setCachedSessionVersion(claimed.userId, claimed.sessionVersion);
-  return { success: true };
 }
 
 export async function deleteAccount(userId: string) {

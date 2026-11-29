@@ -171,11 +171,12 @@ the repository), **Deferred** (known gap with separate corrective work), and
 
 `authRoutes` installs one best-effort IP edge limiter before identifier-based work:
 registration (5/10 min), plus a shared lookup budget (30/10 min) for signup verify/resend,
-OTP send/verify, recovery send/reset, and the legacy forgot/reset-password endpoints.
-This bounds unknown-identifier database probes that previously bypassed the OTP engine's
-post-lookup limiter. Send-style endpoints keep their generic success response; verify/
-reset endpoints return `429` when throttled. This limiter is fail-open by design because
-PostgreSQL remains authoritative for OTP validity and quota.
+OTP send/verify, and recovery send. Recovery verify/reset use the `verify` edge budget.
+The disabled forgot/reset-password endpoints return `410` before any lookup. This bounds
+unknown-identifier database probes that previously bypassed the OTP engine's post-lookup
+limiter. Send-style endpoints keep their generic success response; verify/reset endpoints
+return `429` when throttled. This limiter is fail-open by design because PostgreSQL
+remains authoritative for OTP validity, quota, and grant claims.
 
 ### Phase 8.5 endpoint abuse audit
 
@@ -198,8 +199,10 @@ was added where an existing engine or password counter already covered the risk.
 | `GET /google` | OAuth initiation 10/IP and 60/global per 15 min: `oauth:init:*` | Redis, fail-closed | Uses trusted socket peer only; state/nonce are server-owned and Redis-backed. |
 | `GET /google/callback` | OAuth failure 5/pair, 20/IP, 60/global per 15 min: `oauth:failure:*` | Redis, fail-closed | State is single-use via Lua `GETDEL`; valid codes do not consume the failure budget; generic redirect except 429. |
 | `POST /google/exchange` | OAuth failure 5/pair, 20/IP, 60/global per 15 min | Redis, fail-closed | Exchange code is single-use and bound to scheme/client/session; valid exchanges do not consume failures. |
-| `POST /recovery/send`, `/forgot-password` | Edge `lookup` 30/10 min; `/recovery/send` also uses engine send limits | Redis edge fail-open; PostgreSQL authoritative | Uniform `200`; no account existence or delivery detail in the response. The legacy link flow does not use the OTP engine. |
-| `POST /recovery/reset`, `/reset-password` | Edge `lookup` 30/10 min; engine verify/token limits | Redis edge fail-open; PostgreSQL authoritative | Token precheck before bcrypt; conditional token claim plus session-version increment are atomic in PostgreSQL. |
+| `POST /recovery/send` | Edge `lookup` 30/10 min; engine send limits | Redis edge fail-open; PostgreSQL authoritative | Uniform `200`; no account existence or delivery detail in the response. Identifier only locates the account; OTP goes to its verified email. |
+| `POST /recovery/verify` | Edge `verify` 30/10 min; engine verify 5 failures/lock | Redis edge fail-open; PostgreSQL authoritative | Generic `401` for wrong/crossed-purpose/expired/replayed OTP; success issues a purpose-bound, single-use grant without a session. |
+| `POST /recovery/reset` | Edge `verify` 30/10 min | Redis edge fail-open; PostgreSQL authoritative | Grant precheck before bcrypt; conditional grant claim, recovery-challenge supersession and session-version increment are atomic in PostgreSQL. Generic `400` on replay/expiry. |
+| `POST /forgot-password`, `/reset-password` | Disabled | None | Return `410 RECOVERY_LINK_FLOW_DISABLED`; no lookup, email or token is issued. |
 | `GET /me`, `POST /logout`, `DELETE /account` | No new edge counter | Redis session + PostgreSQL authoritative validation for `/me` and `/account`; logout deletes the supplied token best-effort | Malformed records fail closed; DB failure does not destroy a Redis session; logout clears the cookie even when Redis deletion fails. |
 
 ## Verified-contact matrix

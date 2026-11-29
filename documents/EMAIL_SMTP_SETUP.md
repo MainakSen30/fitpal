@@ -16,7 +16,7 @@ FitPal sends authentication emails through a provider-independent email service 
 | Legacy email verification OTP | `POST /api/v1/auth/otp/send` with `purpose: "email_verification"` | `templates/otp.ts` |
 | OTP login | `POST /api/v1/auth/otp/send` with `identifier` (or legacy `email`) and `purpose: "login"` | `templates/otp.ts` |
 | Password recovery code | `POST /api/v1/auth/recovery/send` | `templates/password-recovery-code.ts` |
-| Legacy password-reset link (deprecated) | `POST /api/v1/auth/forgot-password` | `templates/password-reset.ts` |
+| Legacy password-reset link (disabled, 410) | `POST /api/v1/auth/forgot-password` | none — no email is sent |
 
 Email delivery is awaited in the request path. Authentication endpoints still answer
 generically on delivery failure to avoid account enumeration; internal service callers
@@ -26,7 +26,7 @@ work; `identifier` additionally accepts an E.164 phone, and the server derives t
 channel from the normalized identifier. See
 [`AUTH_LOGIN_MATRIX.md`](./AUTH_LOGIN_MATRIX.md) for the full login contract and
 [`AUTH_RECOVERY.md`](./AUTH_RECOVERY.md) for recovery, session revocation, and the
-deprecated link flow.
+disabled link endpoints.
 
 The code-based email templates cover signup verification, email login, later email
 verification and password recovery. All four are wired into routes; recovery uses the
@@ -79,8 +79,8 @@ therefore permits Gmail SMTP even though the rest of this document treats it as
 development-only. Moving to Resend or another provider requires a provider implementation
 and a matching production-guard change; it is not a configuration-only switch today.
 
-`CLIENT_URL` (already configured) is used to build password reset links:
-`<CLIENT_URL>/reset-password?token=...`.
+Recovery emails contain only a 6-digit code, not a reset link or token. `CLIENT_URL` is
+no longer used to build a password-reset URL.
 
 Rules:
 
@@ -106,15 +106,33 @@ curl -X POST http://localhost:3011/api/v1/auth/otp/send \
 ```
 
 You should receive a 6-digit code at that address. The code expires after 10 minutes.
-For password reset, call:
+For password recovery, the identifier locates a password account and the code is always
+sent to that account's stored, verified email:
 
 ```bash
-curl -X POST http://localhost:3011/api/v1/auth/forgot-password \
+curl -X POST http://localhost:3011/api/v1/auth/recovery/send \
   -H 'Content-Type: application/json' \
-  -d '{"email":"your-account-email@example.com"}'
+  -d '{"identifier":"your-account-email@example.com"}'
 ```
 
-Check the inbox for the reset link (it expires after 1 hour).
+Check the inbox for the 6-digit code, then exchange it for a single-use reset grant:
+
+```bash
+curl -X POST http://localhost:3011/api/v1/auth/recovery/verify \
+  -H 'Content-Type: application/json' \
+  -d '{"identifier":"your-account-email@example.com","otp":"123456"}'
+```
+
+Finally set the new password with the returned `resetToken` (valid for 10 minutes):
+
+```bash
+curl -X POST http://localhost:3011/api/v1/auth/recovery/reset \
+  -H 'Content-Type: application/json' \
+  -d '{"resetToken":"<resetToken>","newPassword":"a-new-password"}'
+```
+
+No step creates a session or signs the user in. The old `/forgot-password` and
+`/reset-password` endpoints are disabled and return `410`.
 
 Automated tests never call Gmail. They inject a fake transport at the provider
 boundary and use no SMTP credentials or network access:
@@ -243,10 +261,9 @@ ever returned by an endpoint.
 ## Known limitations
 
 - Email OTP challenges are created as `pending` and only become verifiable after
-  delivery succeeds; failed deliveries leave no usable OTP. Deprecated password-reset
-  tokens are still inserted before the email is sent, but the route now answers
-  generically and the token is one-time and expiring.
-- Neither the web app nor the mobile app currently has a screen that consumes the
-  password-reset link at `/reset-password?token=...`. The reset API and email exist;
-  the landing screen still needs to be implemented.
+  delivery succeeds; failed deliveries leave no usable OTP. The recovery send endpoint
+  still answers `{"success":true}` on delivery failure to avoid account enumeration.
+- The mobile Forgot Password screen still posts `{ email }` to the disabled
+  `/auth/forgot-password` route (410). Recovery UI must be rebuilt around the
+  send → verify → reset grant contract; no such screen exists yet.
 - Email delivery is awaited in the request path. There is no queue or background worker.
