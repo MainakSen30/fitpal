@@ -555,7 +555,7 @@ const styles = StyleSheet.create({
     alignSelf: "center",
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.xl,
-    paddingBottom: spacing.xxl,
+    paddingBottom: spacing.xl,
   },
   brand: {
     flexDirection: "row",
@@ -582,7 +582,7 @@ const styles = StyleSheet.create({
     textShadowRadius: 1,
   },
   heading: {
-    marginTop: 48,
+    marginTop: spacing.lg,
   },
   title: {
     color: authColors.ink,
@@ -844,7 +844,7 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
   },
   footerPrompt: {
     color: authColors.secondary,

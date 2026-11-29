@@ -138,7 +138,7 @@ export default function SignupScreen() {
         <AuthBrand />
         <AuthHeading
           title="Create your FitPal account"
-          subtitle="Keep every set, rep and routine in one place."
+          subtitle="Keep every set, rep and routine in one place"
         />
       </ScreenEntrance>
 
@@ -261,7 +261,7 @@ export default function SignupScreen() {
 const styles = StyleSheet.create({
   form: {
     gap: 20,
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
   },
   primary: {
     marginTop: spacing.sm,

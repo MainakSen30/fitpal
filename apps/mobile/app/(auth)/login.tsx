@@ -198,7 +198,7 @@ export default function LoginScreen() {
         <AuthBrand />
         <AuthHeading
           title="Sign in to FitPal"
-          subtitle="Log your next set and follow your progress."
+          subtitle="Log your next set and follow your progress"
         />
       </ScreenEntrance>
 
@@ -282,7 +282,7 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   form: {
     gap: 20,
-    marginTop: spacing.xl,
+    marginTop: spacing.lg,
   },
   primary: {
     marginTop: spacing.sm,
