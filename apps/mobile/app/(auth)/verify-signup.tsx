@@ -1,25 +1,29 @@
-import { View, Text, TextInput, TouchableOpacity, StyleSheet, Alert, ScrollView, KeyboardAvoidingView, Platform } from 'react-native';
+import { Alert, type TextInputInstance } from 'react-native';
 import { useEffect, useRef, useState } from 'react';
 import { router } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { AppBackground } from '../../src/components/ui/AppBackground';
-import { BrandLogo } from '../../src/components/ui/BrandLogo';
-import { GradientText } from '../../src/components/ui/GradientText';
-import { PrimaryButton } from '../../src/components/ui/PrimaryButton';
-import { ScreenEntrance } from '../../src/components/ui/ScreenEntrance';
-import { createSignupService, mapResendResult, mapVerifyResult, type SignupActions } from '../../src/lib/signup';
+import {
+  AuthBrand,
+  AuthButton,
+  AuthScreen,
+  AuthTextButton,
+} from '../../src/components/auth/AuthUI';
+import { OtpInput, OtpMessage, OtpScreen } from '../../src/components/auth/OtpUI';
+import {
+  createSignupService,
+  mapResendResult,
+  mapVerifyResult,
+  type SignupActions,
+} from '../../src/lib/signup';
 import { createSignupPost } from '../../src/lib/signup-http';
 import { session } from '../../src/lib/session';
+import { isOtpComplete, maskOtpDestination, normalizeOtpInput } from '../../src/lib/otp';
 import {
   createSignupStorage,
-  isValidOtpCode,
   loadVerifyContext,
-  normalizeOtpCode,
   resendCooldownRemaining,
   type PendingSignupRecord,
   type SignupStorage as SignupStorageAdapter,
 } from '../../src/lib/signup-storage';
-import { colors, glow, radii, spacing } from '../../src/theme/tokens';
 
 type VerifyScreenServiceDeps = {
   post?: SignupActions['post'];
@@ -55,6 +59,7 @@ export default function VerifySignupScreen() {
   const [cooldown, setCooldown] = useState(0);
   const verifyRef = useRef(false);
   const resendRef = useRef(false);
+  const otpRef = useRef<TextInputInstance | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -96,8 +101,9 @@ export default function VerifySignupScreen() {
 
   const onSubmit = async () => {
     if (verifyRef.current) return;
-    if (!isValidOtpCode(code)) {
+    if (!isOtpComplete(code)) {
       setErrorMessage('Enter the 6-digit code.');
+      otpRef.current?.focus();
       return;
     }
     verifyRef.current = true;
@@ -113,6 +119,7 @@ export default function VerifySignupScreen() {
       }
       if (outcome.kind === 'sessionPersistenceFailed') {
         setCode('');
+        otpRef.current?.focus();
         setInfoMessage(outcome.message);
         setLoginRequired(true);
         return;
@@ -160,203 +167,85 @@ export default function VerifySignupScreen() {
 
   if (loading) {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <AppBackground />
-        <View style={styles.loading}>
-          <BrandLogo size={48} />
-        </View>
-      </SafeAreaView>
+      <AuthScreen>
+        <AuthBrand />
+      </AuthScreen>
     );
   }
 
   if (loadFailed || !record) {
     return (
-      <SafeAreaView style={styles.safeArea}>
-        <AppBackground />
-        <View style={styles.container}>
-          <View style={styles.formCard}>
-            <GradientText style={styles.title}>Signup unavailable</GradientText>
-            <Text style={styles.description}>
-              We could not restore your pending signup on this device. Start again to continue.
-            </Text>
-            <PrimaryButton title="Start over" onPress={startOver} style={styles.button} />
-          </View>
-        </View>
-      </SafeAreaView>
+      <OtpScreen
+        backHref="/(auth)/signup"
+        backLabel="Back to sign up"
+        title="Signup unavailable"
+        subtitle="We could not restore your pending signup on this device. Start again to continue."
+      >
+        <AuthButton title="Start over" onPress={startOver} />
+      </OtpScreen>
     );
   }
 
   const deliveryUnavailable = record.pending.kind === 'delivery-failed';
-  const channelLabel = record.pending.kind === 'accepted'
-    ? record.pending.channel === 'email' ? 'email' : 'phone'
-    : 'your contact method';
+  const destination = record.pending.kind === 'accepted'
+    ? (record.pending.channel === 'email' ? record.pending.email : record.pending.phone)
+    : (record.pending.email ?? record.pending.phone);
+  const maskedDestination = destination ? maskOtpDestination(destination) : null;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <AppBackground />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.keyboardView}
-      >
-        <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
-          <View style={styles.container}>
-            <ScreenEntrance>
-              <View style={styles.formCard}>
-                <View style={styles.logoContainer}>
-                  <BrandLogo size={44} />
-                </View>
-                <GradientText style={styles.title}>Verify signup</GradientText>
-                <Text style={styles.description}>
-                  {deliveryUnavailable
-                    ? "We couldn't deliver a code. Request a new one to continue."
-                    : `Enter the 6-digit code sent to ${channelLabel}.`}
-                </Text>
+    <OtpScreen
+      backHref="/(auth)/signup"
+      backLabel="Back to sign up"
+      title="Check your inbox."
+      subtitle={deliveryUnavailable
+        ? "We couldn't deliver a code. Request a new one to continue."
+        : `We sent a 6-digit code to ${maskedDestination ?? 'your account'}.`}
+      destination={deliveryUnavailable ? null : maskedDestination}
+      footer={
+        <OtpMessage tone="info">
+          Codes expire after 10 minutes. Never share your code with anyone.
+        </OtpMessage>
+      }
+    >
+      {infoMessage && <OtpMessage tone="info">{infoMessage}</OtpMessage>}
+      {errorMessage && <OtpMessage>{errorMessage}</OtpMessage>}
 
-                {infoMessage && <Text style={styles.info}>{infoMessage}</Text>}
-                {errorMessage && <Text style={styles.error}>{errorMessage}</Text>}
-                {loginRequired && (
-                  <PrimaryButton
-                    title="Sign in with password"
-                    onPress={() => router.replace('/(auth)/login')}
-                    style={styles.button}
-                  />
-                )}
+      {loginRequired && (
+        <AuthButton
+          title="Sign in with password"
+          onPress={() => router.replace('/(auth)/login')}
+        />
+      )}
 
-                <View style={styles.inputContainer}>
-                  <Text style={styles.label}>Verification code</Text>
-                  <TextInput
-                    style={[styles.input, errorMessage && styles.inputError]}
-                    placeholder="000000"
-                    placeholderTextColor="#6b7280"
-                    value={code}
-                    onChangeText={(value) => setCode(normalizeOtpCode(value))}
-                    keyboardType="number-pad"
-                    autoComplete="one-time-code"
-                    maxLength={6}
-                    editable={!verifying && !deliveryUnavailable && !loginRequired}
-                    returnKeyType="done"
-                    onSubmitEditing={onSubmit}
-                  />
-                </View>
+      <OtpInput
+        value={code}
+        onChangeText={(value) => {
+          setCode(normalizeOtpInput(value));
+          setErrorMessage(null);
+        }}
+        onSubmitEditing={onSubmit}
+        inputRef={otpRef}
+        disabled={deliveryUnavailable || loginRequired}
+        verifying={verifying}
+        error={errorMessage}
+      />
 
-                <PrimaryButton
-                  title={verifying ? 'Verifying' : 'Verify code'}
-                  loading={verifying}
-                  disabled={verifying || resending || deliveryUnavailable || loginRequired}
-                  onPress={onSubmit}
-                  style={styles.button}
-                />
+      <AuthButton
+        title={verifying ? 'Verifying' : 'Verify code'}
+        loading={verifying}
+        disabled={verifying || resending || deliveryUnavailable || loginRequired}
+        onPress={onSubmit}
+      />
 
-                <PrimaryButton
-                  variant="glass"
-                  title={cooldown > 0 ? `Resend code (${cooldown}s)` : 'Resend code'}
-                  loading={resending}
-                  disabled={resending || verifying || cooldown > 0 || loginRequired}
-                  onPress={onResend}
-                  style={styles.resendButton}
-                />
+      <AuthButton
+        variant="secondary"
+        title={cooldown > 0 ? `Resend code (${cooldown}s)` : 'Resend code'}
+        loading={resending}
+        disabled={resending || verifying || cooldown > 0 || loginRequired}
+        onPress={onResend}
+      />
 
-                <TouchableOpacity activeOpacity={0.7} onPress={startOver} style={styles.startOver}>
-                  <Text style={styles.linkText}>Use a different account</Text>
-                </TouchableOpacity>
-              </View>
-            </ScreenEntrance>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+      <AuthTextButton label="Use a different account" onPress={startOver} />
+    </OtpScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  keyboardView: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-  },
-  container: {
-    flex: 1,
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.xl,
-    paddingBottom: spacing.xl,
-  },
-  loading: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  formCard: {
-    backgroundColor: 'rgba(13, 16, 22, 0.75)',
-    borderRadius: radii.xl,
-    padding: spacing.lg,
-    borderWidth: 1,
-    borderColor: colors.borderBrand,
-    gap: 14,
-    ...glow.card,
-  },
-  logoContainer: {
-    alignItems: 'center',
-    marginBottom: spacing.sm,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-    color: colors.text,
-  },
-  description: {
-    color: colors.textMuted,
-    fontSize: 15,
-  },
-  info: {
-    color: colors.brand400,
-    fontSize: 13,
-  },
-  error: {
-    color: colors.error,
-    fontSize: 13,
-  },
-  inputContainer: {
-    gap: 8,
-    marginTop: spacing.md,
-  },
-  label: {
-    color: colors.text,
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  input: {
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: 'rgba(19, 22, 31, 0.8)',
-    color: '#ffffff',
-    fontSize: 22,
-    letterSpacing: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    textAlign: 'center',
-  },
-  inputError: {
-    borderColor: colors.error,
-  },
-  button: {
-    marginTop: spacing.sm,
-  },
-  resendButton: {
-    marginTop: 2,
-  },
-  startOver: {
-    alignSelf: 'center',
-    paddingVertical: spacing.sm,
-  },
-  linkText: {
-    color: colors.brand400,
-    fontWeight: '600',
-    fontSize: 14,
-  },
-});
