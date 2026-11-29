@@ -196,10 +196,10 @@ export default function VerifySignupScreen() {
     <OtpScreen
       backHref="/(auth)/signup"
       backLabel="Back to sign up"
-      title="Check your inbox."
+      title="Check your inbox"
       subtitle={deliveryUnavailable
-        ? "We couldn't deliver a code. Request a new one to continue."
-        : `We sent a 6-digit code to ${maskedDestination ?? 'your account'}.`}
+        ? "We couldn't deliver a code. Request a new one to continue"
+        : "We sent a 6-digit code to your account"}
       destination={deliveryUnavailable ? null : maskedDestination}
       footer={
         <OtpMessage tone="info">

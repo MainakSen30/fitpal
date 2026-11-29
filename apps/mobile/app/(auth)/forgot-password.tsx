@@ -54,7 +54,7 @@ export default function ForgotPasswordScreen() {
       <ScreenEntrance>
         <AuthBrand />
         <AuthHeading
-          title="Reset your password."
+          title="Reset your password"
           subtitle="Enter the email or phone tied to your account. We'll send a code to its verified email."
         />
       </ScreenEntrance>

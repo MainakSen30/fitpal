@@ -105,8 +105,8 @@ export default function VerifyRecoveryScreen() {
   return (
     <OtpScreen
       backHref="/(auth)/forgot-password"
-      title="Verify it's you."
-      subtitle={`We sent a 6-digit code to the verified email for ${maskOtpDestination(identifier)}.`}
+      title="Verify it's you"
+      subtitle="We sent a 6-digit code to the verified email on your account"
       destination={`Sent to ${maskOtpDestination(identifier)}`}
       footer={
         <OtpMessage tone="info">

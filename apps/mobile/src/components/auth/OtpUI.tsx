@@ -262,16 +262,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     alignSelf: 'flex-start',
     gap: spacing.xs,
-    marginTop: spacing.lg,
-    paddingHorizontal: spacing.sm,
+    marginTop: spacing.sm,
     paddingVertical: spacing.xs,
-    borderRadius: 999,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelDark,
-    borderLeftColor: authColors.bevelDark,
-    borderRightColor: authColors.bevelLight,
-    borderBottomColor: authColors.bevelLight,
-    backgroundColor: authColors.field,
   },
   backText: {
     color: authColors.ink,
@@ -279,8 +271,8 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
   destination: {
-    color: authColors.muted,
-    fontSize: 13,
+    color: authColors.secondary,
+    fontSize: 14,
     marginTop: spacing.sm,
   },
   body: {
@@ -292,7 +284,7 @@ const styles = StyleSheet.create({
   inputArea: {
     alignSelf: 'center',
     paddingVertical: spacing.sm,
-    minHeight: 44,
+    minHeight: 52,
     justifyContent: 'center',
   },
   hiddenInput: {
@@ -311,12 +303,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 14,
+    gap: 12,
   },
   well: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     borderWidth: 1,
     borderTopColor: authColors.bevelDark,
     borderLeftColor: authColors.bevelDark,
@@ -342,9 +334,9 @@ const styles = StyleSheet.create({
     backgroundColor: authColors.hairline,
   },
   dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     backgroundColor: authColors.wine700,
   },
   error: {
