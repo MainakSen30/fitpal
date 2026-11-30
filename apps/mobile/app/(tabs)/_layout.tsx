@@ -28,7 +28,7 @@ export default function TabLayout() {
       <Tabs.Screen
         name="routines"
         options={{
-          title: 'Routines',
+          title: 'Plan',
           tabBarIcon: ({ color, size }) => <ClipboardList size={size} color={color} strokeWidth={1.8} />,
         }}
       />

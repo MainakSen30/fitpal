@@ -1,103 +1,208 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { Dumbbell, CircleCheck, Timer } from 'lucide-react-native';
-import { AppBackground } from '../../src/components/ui/AppBackground';
-import { GradientText } from '../../src/components/ui/GradientText';
-import { EmptyState } from '../../src/components/ui/EmptyState';
-import { GlassCard } from '../../src/components/ui/GlassCard';
-import { ScreenEntrance } from '../../src/components/ui/ScreenEntrance';
-import { StatCard } from '../../src/components/ui/StatCard';
-import { colors, radii, spacing } from '../../src/theme/tokens';
-
-type SetRow = { weight: string; reps: string; done: boolean };
-
-const previewExercise = {
-  name: 'Barbell Bench Press',
-  sets: [
-    { weight: '135', reps: '8', done: true },
-    { weight: '155', reps: '6', done: true },
-    { weight: '175', reps: '4', done: false },
-  ] as SetRow[],
-};
+import { Circle, CircleCheck } from 'lucide-react-native';
+import {
+  DashboardActionButton,
+  DashboardCard,
+  DashboardEmptyState,
+  DashboardErrorState,
+  DashboardSkeleton,
+} from '../../src/components/dashboard/DashboardUI';
+import {
+  dashboardErrorMessage,
+  dashboardKeys,
+  fetchWorkouts,
+  formatWorkoutDate,
+  selectActiveWorkout,
+} from '../../src/lib/dashboard';
+import {
+  addWorkoutSet,
+  completeWorkout,
+  fetchWorkout,
+  updateWorkoutSet,
+  workoutErrorMessage,
+  workoutKeys,
+  workoutProgress,
+  workoutSetSummary,
+  type WorkoutExercise,
+} from '../../src/lib/workout';
+import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
+import { useSessionSnapshot } from '../../src/lib/session';
+import { brand, radii, spacing } from '../../src/theme/tokens';
 
 export default function WorkoutScreen() {
   const router = useRouter();
+  const queryClient = useQueryClient();
+  const sessionState = useSessionSnapshot();
+  const userId = sessionState.user?.id ?? 'anonymous';
+  const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
+  const [timezone] = useState(deviceTimezone);
+
+  const workoutsQuery = useQuery({
+    queryKey: dashboardKeys.workouts(userId),
+    queryFn: fetchWorkouts,
+    enabled,
+    staleTime: 15_000,
+  });
+
+  const workouts = workoutsQuery.data ?? [];
+  const activeWorkout = useMemo(() => selectActiveWorkout(workouts), [workouts]);
+  const detailQuery = useQuery({
+    queryKey: workoutKeys.detail(userId, activeWorkout?.id ?? 'none'),
+    queryFn: () => fetchWorkout(activeWorkout?.id as string),
+    enabled: enabled && Boolean(activeWorkout),
+    staleTime: 15_000,
+  });
+  const detail = detailQuery.data;
+
+  const refresh = useCallback(async () => {
+    await workoutsQuery.refetch();
+    if (activeWorkout) await detailQuery.refetch();
+  }, [workoutsQuery.refetch, detailQuery.refetch, activeWorkout]);
+
+  const setMutation = useMutation({
+    mutationFn: (variables: { setId: string; completed: boolean }) =>
+      updateWorkoutSet(activeWorkout?.id as string, variables.setId, {
+        completed: variables.completed,
+      }),
+    onSuccess: () => {
+      if (activeWorkout) {
+        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+      }
+    },
+    onError: (error) => Alert.alert('Unable to update set', workoutErrorMessage(error)),
+  });
+
+  const addSetMutation = useMutation({
+    mutationFn: (exercise: WorkoutExercise) => {
+      const last = exercise.sets[exercise.sets.length - 1];
+      return addWorkoutSet(activeWorkout?.id as string, exercise.id, {
+        ...(last?.reps != null ? { reps: last.reps } : {}),
+        ...(last?.weightKg != null ? { weightKg: Number(last.weightKg) } : {}),
+      });
+    },
+    onSuccess: () => {
+      if (activeWorkout) {
+        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+      }
+    },
+    onError: (error) => Alert.alert('Unable to add set', workoutErrorMessage(error)),
+  });
+
+  const completeMutation = useMutation({
+    mutationFn: () => completeWorkout(activeWorkout?.id as string),
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
+        queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
+        queryClient.invalidateQueries({ queryKey: dashboardKeys.weekly(userId) }),
+      ]);
+      router.replace('/(tabs)');
+    },
+    onError: (error) => Alert.alert('Unable to finish workout', workoutErrorMessage(error)),
+  });
+
+  const confirmComplete = () => {
+    Alert.alert('Finish workout?', 'Your completed sets will be saved to this session.', [
+      { text: 'Keep training', style: 'cancel' },
+      { text: 'Finish', onPress: () => completeMutation.mutate() },
+    ]);
+  };
+
+  const busyWithSets = setMutation.isPending || addSetMutation.isPending;
+  const workoutsFailed = workoutsQuery.isError && workoutsQuery.data === undefined;
+  const detailFailed = detailQuery.isError && detailQuery.data === undefined;
+  const staleRefreshFailed =
+    (workoutsQuery.isError && workoutsQuery.data !== undefined) ||
+    (detailQuery.isError && detailQuery.data !== undefined);
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppBackground />
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <ScreenEntrance>
-          <View style={styles.header}>
-            <Text style={styles.eyebrow}>{'WORKOUT'}</Text>
-            <GradientText style={styles.title}>Log Every Set.</GradientText>
-            <Text style={styles.description}>
-              No active session. Start one to begin logging exercises, sets, reps, and weight.
-            </Text>
-          </View>
-        </ScreenEntrance>
-
-        <ScreenEntrance delay={100}>
-          <View style={styles.statRow}>
-            <StatCard value="0" label="Exercises" />
-            <StatCard value="0" label="Sets" valueColor={colors.textSecondary} />
-            <StatCard value="0 min" label="Duration" valueColor={colors.textSecondary} />
-          </View>
-        </ScreenEntrance>
-
-        <ScreenEntrance delay={180}>
-          <View style={styles.loggingPreview}>
-            <View style={styles.previewHeader}>
-              <View style={styles.previewTitleBlock}>
-                <Text style={styles.previewEyebrow}>{'SESSION PREVIEW'}</Text>
-                <Text style={styles.previewTitle}>{previewExercise.name}</Text>
-              </View>
-              <View style={styles.timerPill}>
-                <Timer size={12} color={colors.textFaint} strokeWidth={2} />
-                <Text style={styles.timerText}>{'--:--'}</Text>
-              </View>
-            </View>
-
-            {previewExercise.sets.map((set, index) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: static preview rows, no stable id to key yet
-              <View key={index} style={styles.setRow}>
-                <Text style={styles.setIndex}>{index + 1}</Text>
-                <Text style={styles.setDetail}>
-                  {set.weight} {'lbs'} {'\u00D7'} {set.reps}
-                </Text>
-                <View style={[styles.setCircle, set.done ? styles.setDone : styles.setPending]}>
-                  {set.done && <CircleCheck size={14} color={colors.bg} strokeWidth={2.4} />}
-                </View>
-              </View>
-            ))}
-
-            <View style={styles.previewFooter}>
-              <View style={styles.footerIconWell}>
-                <Dumbbell size={16} color={colors.brand400} strokeWidth={1.8} />
-              </View>
-              <Text style={styles.previewHint}>
-                This is how your working sets will look once a session is running.
-              </Text>
-            </View>
-          </View>
-        </ScreenEntrance>
-
-        <ScreenEntrance delay={260}>
-          <EmptyState
-            icon={<Dumbbell size={26} color={colors.brand400} strokeWidth={1.8} />}
-            title="Own the next hour."
-            description="Start a session from Home or a saved routine, then keep it running while you train."
+      <StatusBar barStyle="light-content" />
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={workoutsQuery.isFetching || detailQuery.isFetching}
+            onRefresh={() => void refresh()}
+            tintColor={brand.cream300}
           />
-          <GlassCard
-            onPress={() => router.push('/(tabs)/routines')}
-            style={styles.linkCard}
-          >
-            <Text style={styles.linkCardTitle}>Browse Routines</Text>
-            <Text style={styles.linkCardSubtitle}>Warm up your plan before you touch a barbell.</Text>
-          </GlassCard>
-        </ScreenEntrance>
+        }
+      >
+        <View style={styles.header}>
+          <Text style={styles.eyebrow}>Session</Text>
+          <Text style={styles.title}>{activeWorkout?.name ?? 'Train today'}</Text>
+          <Text style={styles.description}>
+            {activeWorkout
+              ? `Started ${formatWorkoutDate(activeWorkout.startedAt, timezone)}`
+              : 'Your next scheduled session will appear here when you start it.'}
+          </Text>
+        </View>
+
+        {staleRefreshFailed ? (
+          <Text style={styles.notice}>Could not refresh. Showing the last loaded session.</Text>
+        ) : null}
+
+        {workoutsQuery.isPending ? (
+          <View style={styles.stack}>
+            <DashboardSkeleton height={92} />
+            <DashboardSkeleton height={180} />
+          </View>
+        ) : workoutsFailed ? (
+          <DashboardCard>
+            <DashboardErrorState
+              message={dashboardErrorMessage(workoutsQuery.error)}
+              onRetry={() => void workoutsQuery.refetch()}
+            />
+          </DashboardCard>
+        ) : !activeWorkout ? (
+          <DashboardCard>
+            <DashboardEmptyState
+              title="No active session"
+              description="Start today's workout from the dashboard or open your weekly plan."
+              actionLabel="View weekly plan"
+              onAction={() => router.push('/(tabs)/routines')}
+            />
+          </DashboardCard>
+        ) : detailQuery.isPending ? (
+          <View style={styles.stack}>
+            <DashboardSkeleton height={92} />
+            <DashboardSkeleton height={180} />
+          </View>
+        ) : detailFailed ? (
+          <DashboardCard>
+            <DashboardErrorState
+              message={dashboardErrorMessage(detailQuery.error)}
+              onRetry={() => void detailQuery.refetch()}
+            />
+          </DashboardCard>
+        ) : detail ? (
+          <WorkoutLog
+            exercises={detail.exercises}
+            busyWithSets={busyWithSets}
+            completing={completeMutation.isPending}
+            pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
+            pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
+            onToggleSet={(setId, completed) => setMutation.mutate({ setId, completed })}
+            onAddSet={(exercise) => addSetMutation.mutate(exercise)}
+            onFinish={confirmComplete}
+          />
+        ) : null}
 
         <View style={styles.bottomSpacer} />
       </ScrollView>
@@ -105,156 +210,221 @@ export default function WorkoutScreen() {
   );
 }
 
+function WorkoutLog({
+  exercises,
+  busyWithSets,
+  completing,
+  pendingSetId,
+  pendingAddExerciseId,
+  onToggleSet,
+  onAddSet,
+  onFinish,
+}: {
+  exercises: WorkoutExercise[];
+  busyWithSets: boolean;
+  completing: boolean;
+  pendingSetId: string | null;
+  pendingAddExerciseId: string | null;
+  onToggleSet: (setId: string, completed: boolean) => void;
+  onAddSet: (exercise: WorkoutExercise) => void;
+  onFinish: () => void;
+}) {
+  const progress = workoutProgress(exercises);
+
+  return (
+    <View style={styles.stack}>
+      <DashboardCard>
+        <Text style={styles.progressText}>
+          {progress.completed} of {progress.total} sets complete
+        </Text>
+      </DashboardCard>
+
+      {exercises.length === 0 ? (
+        <DashboardCard>
+          <DashboardEmptyState
+            title="No exercises in this session"
+            description="This session was started without a routine. Finish it and start again from your weekly plan."
+            actionLabel="Finish workout"
+            onAction={onFinish}
+          />
+        </DashboardCard>
+      ) : (
+        exercises.map((exercise) => {
+          const adding = pendingAddExerciseId === exercise.id;
+          return (
+            <DashboardCard key={exercise.id} style={styles.exerciseCard}>
+              <View style={styles.exerciseHead}>
+                <Text style={styles.exercisePosition}>{String(exercise.position + 1).padStart(2, '0')}</Text>
+                <Text style={styles.exerciseName}>{exercise.exerciseNameSnapshot}</Text>
+                <Text style={styles.exerciseMeta}>
+                  {exercise.sets.length} set{exercise.sets.length === 1 ? '' : 's'}
+                </Text>
+              </View>
+
+              {exercise.sets.length === 0 ? (
+                <Text style={styles.noSets}>No sets planned for this exercise.</Text>
+              ) : (
+                exercise.sets.map((set) => {
+                  const pending = pendingSetId === set.id;
+                  return (
+                    <Pressable
+                      key={set.id}
+                      accessibilityRole="checkbox"
+                      accessibilityLabel={`Set ${set.setNumber}: ${workoutSetSummary(set)}. ${
+                        set.completed ? 'Completed' : 'Not completed'
+                      }`}
+                      accessibilityState={{ checked: set.completed, disabled: pending }}
+                      disabled={pending}
+                      onPress={() => onToggleSet(set.id, !set.completed)}
+                      style={({ pressed }) => [styles.setRow, pressed && styles.pressed]}
+                    >
+                      <Text style={styles.setIndex}>{set.setNumber}</Text>
+                      <Text style={[styles.setDetail, set.completed && styles.setDetailDone]}>
+                        {workoutSetSummary(set)}
+                      </Text>
+                      {pending ? (
+                        <ActivityIndicator size="small" color={brand.clay} />
+                      ) : set.completed ? (
+                        <CircleCheck size={22} color={brand.clay} strokeWidth={1.8} />
+                      ) : (
+                        <Circle size={22} color={brand.cream400} strokeWidth={1.6} />
+                      )}
+                    </Pressable>
+                  );
+                })
+              )}
+
+              <DashboardActionButton
+                title={adding ? 'Adding set' : 'Add set'}
+                variant="secondary"
+                onPress={() => onAddSet(exercise)}
+                loading={adding}
+                disabled={busyWithSets}
+                style={styles.addSet}
+              />
+            </DashboardCard>
+          );
+        })
+      )}
+
+      {exercises.length > 0 ? (
+        <DashboardActionButton
+          title="Finish workout"
+          onPress={onFinish}
+          loading={completing}
+          disabled={busyWithSets || completing}
+        />
+      ) : null}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
+    backgroundColor: brand.wine900,
   },
   scroll: {
+    flex: 1,
+  },
+  scrollContent: {
     flexGrow: 1,
     paddingHorizontal: spacing.lg,
   },
   header: {
-    marginTop: spacing.xl,
-    marginBottom: spacing.lg,
+    marginTop: spacing.lg,
+    marginBottom: spacing.xl,
   },
   eyebrow: {
-    color: colors.brand400,
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 1.4,
+    color: brand.clay,
+    fontSize: 12,
+    fontWeight: '500',
     marginBottom: spacing.sm,
   },
   title: {
-    fontSize: 28,
-    fontWeight: '700',
-    letterSpacing: -0.5,
+    color: brand.cream100,
+    fontSize: 26,
+    fontWeight: '500',
+    letterSpacing: -0.4,
   },
   description: {
-    color: colors.textMuted,
-    fontSize: 15,
-    lineHeight: 22,
+    color: brand.cream300,
+    fontSize: 14,
+    lineHeight: 21,
     marginTop: spacing.sm,
   },
-  statRow: {
-    flexDirection: 'row',
-    gap: spacing.sm,
-    marginBottom: spacing.lg,
-  },
-  loggingPreview: {
-    backgroundColor: 'rgba(13, 16, 22, 0.78)',
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.lg,
-  },
-  previewHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
+  notice: {
+    color: brand.cream400,
+    fontSize: 12,
     marginBottom: spacing.md,
   },
-  previewTitleBlock: {
-    flex: 1,
+  stack: {
+    gap: spacing.md,
   },
-  previewEyebrow: {
-    color: colors.textFaint,
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 1.2,
-  },
-  previewTitle: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '600',
-    marginTop: 2,
-  },
-  timerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255, 255, 255, 0.04)',
-    borderRadius: radii.pill,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 4,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  timerText: {
-    color: colors.textFaint,
-    fontSize: 12,
+  progressText: {
+    color: brand.cream300,
+    fontSize: 13,
     fontVariant: ['tabular-nums'],
   },
-  setRow: {
+  exerciseCard: {
+    gap: spacing.sm,
+  },
+  exerciseHead: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing.md,
-    paddingVertical: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255, 255, 255, 0.05)',
+    marginBottom: spacing.sm,
   },
-  setIndex: {
-    color: colors.textFaint,
-    fontSize: 13,
+  exercisePosition: {
+    color: brand.clay,
+    fontSize: 12,
     fontVariant: ['tabular-nums'],
-    width: 16,
   },
-  setDetail: {
-    color: colors.text,
-    fontSize: 14,
-    fontVariant: ['tabular-nums'],
+  exerciseName: {
     flex: 1,
+    color: brand.cream100,
+    fontSize: 16,
+    fontWeight: '500',
   },
-  setCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    alignItems: 'center',
-    justifyContent: 'center',
+  exerciseMeta: {
+    color: brand.cream400,
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
   },
-  setDone: {
-    backgroundColor: colors.success,
+  noSets: {
+    color: brand.cream400,
+    fontSize: 13,
   },
-  setPending: {
-    backgroundColor: 'transparent',
-    borderWidth: 1.5,
-    borderColor: 'rgba(255, 255, 255, 0.2)',
-  },
-  previewFooter: {
+  setRow: {
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    marginTop: spacing.md,
+    gap: spacing.md,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: brand.divider,
   },
-  footerIconWell: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: 'rgba(249, 115, 22, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(249, 115, 22, 0.25)',
-    alignItems: 'center',
-    justifyContent: 'center',
+  pressed: {
+    opacity: 0.78,
   },
-  previewHint: {
-    color: colors.textMuted,
+  setIndex: {
+    width: 20,
+    color: brand.cream400,
     fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
+  setDetail: {
     flex: 1,
-    lineHeight: 18,
+    color: brand.cream100,
+    fontSize: 14,
+    fontVariant: ['tabular-nums'],
   },
-  linkCard: {
-    padding: spacing.lg,
+  setDetailDone: {
+    color: brand.cream300,
+    textDecorationLine: 'line-through',
+  },
+  addSet: {
+    minHeight: 44,
     marginTop: spacing.sm,
-  },
-  linkCardTitle: {
-    color: colors.text,
-    fontSize: 16,
-    fontWeight: '600',
-    letterSpacing: -0.2,
-  },
-  linkCardSubtitle: {
-    color: colors.textMuted,
-    fontSize: 13,
-    marginTop: 4,
   },
   bottomSpacer: {
     height: 120,
