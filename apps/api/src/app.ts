@@ -59,6 +59,7 @@ import { foodRoutes } from "./routes/foods";
 import { mealRoutes } from "./routes/meals";
 import { nutritionRoutes } from "./routes/nutrition";
 import { mealPlanRoutes } from "./routes/meal-plans";
+import { weeklyPlanRoutes } from "./routes/weekly-plan";
 
 v1.route("/auth", authRoutes);
 v1.route("/workouts", workoutRoutes);
@@ -69,6 +70,7 @@ v1.route("/foods", foodRoutes);
 v1.route("/meals", mealRoutes);
 v1.route("/nutrition", nutritionRoutes);
 v1.route("/meal-plans", mealPlanRoutes);
+v1.route("/weekly-plan", weeklyPlanRoutes);
 // v1.route("/community", communityRoutes);
 // v1.route("/ai", aiRoutes);
 // v1.route("/devices", deviceRoutes);

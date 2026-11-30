@@ -40,3 +40,5 @@ export type {
 } from "./nutrition";
 export { mealPlans, mealPlanItems } from "./meal-plans";
 export type { MealPlan, NewMealPlan, MealPlanItem, NewMealPlanItem } from "./meal-plans";
+export { weeklyPlans, weeklyPlanDays } from "./weekly-plans";
+export type { WeeklyPlan, NewWeeklyPlan, WeeklyPlanDay, NewWeeklyPlanDay } from "./weekly-plans";
