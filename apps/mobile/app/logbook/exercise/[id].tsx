@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Minus } from 'lucide-react-native';
+import { Check, ChevronRight, Minus } from 'lucide-react-native';
 import {
   DashboardCard,
   DashboardEmptyState,
@@ -184,7 +184,17 @@ export default function ExerciseHistoryScreen() {
                   const sessionSummary = summarizeSession(session);
                   return (
                     <DashboardCard key={`${session.workoutId}:${session.completedAt}`}>
-                      <View style={styles.sessionHead}>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`View the ${
+                          session.workoutName ?? 'workout'
+                        } session from ${formatShortDate(
+                          session.completedAt,
+                          data?.timezone ?? timezone,
+                        )}`}
+                        onPress={() => router.push(`/logbook/${session.workoutId}`)}
+                        style={({ pressed }) => [styles.sessionHead, pressed && styles.pressed]}
+                      >
                         <View style={styles.sessionHeadText}>
                           <Text style={styles.sessionDate}>
                             {formatShortDate(session.completedAt, data?.timezone ?? timezone)}
@@ -207,7 +217,8 @@ export default function ExerciseHistoryScreen() {
                               : 'No external load'}
                           </Text>
                         </View>
-                      </View>
+                        <ChevronRight size={16} color={brand.cream400} strokeWidth={1.8} />
+                      </Pressable>
 
                       {session.sets.map((set) => (
                         <View
@@ -309,8 +320,9 @@ const styles = StyleSheet.create({
     marginBottom: spacing.md,
   },
   sessionHead: {
+    minHeight: 44,
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'center',
     gap: spacing.md,
     marginBottom: spacing.sm,
   },
@@ -369,6 +381,9 @@ const styles = StyleSheet.create({
     color: brand.cream400,
     fontSize: 11,
     marginTop: spacing.md,
+  },
+  pressed: {
+    opacity: 0.78,
   },
   bottomSpacer: {
     height: 120,

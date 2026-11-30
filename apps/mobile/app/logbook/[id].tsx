@@ -1,9 +1,9 @@
 import React from 'react';
-import { ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Minus } from 'lucide-react-native';
+import { Check, ChevronRight, Minus } from 'lucide-react-native';
 import {
   DashboardCard,
   DashboardErrorState,
@@ -113,12 +113,31 @@ export default function LogbookWorkoutScreen() {
                 const completed = exercise.sets.filter((set) => set.completed).length;
                 return (
                   <DashboardCard key={exercise.id}>
-                    <View style={styles.exerciseHead}>
+                    <Pressable
+                      accessibilityRole={exercise.exerciseId ? 'button' : undefined}
+                      accessibilityLabel={
+                        exercise.exerciseId
+                          ? `${exercise.name}. View exercise history.`
+                          : undefined
+                      }
+                      disabled={!exercise.exerciseId}
+                      onPress={() =>
+                        exercise.exerciseId &&
+                        router.push(`/logbook/exercise/${exercise.exerciseId}`)
+                      }
+                      style={({ pressed }) => [
+                        styles.exerciseHead,
+                        pressed && styles.pressed,
+                      ]}
+                    >
                       <Text style={styles.exerciseName}>{exercise.name}</Text>
                       <Text style={styles.exerciseCount}>
                         {completed}/{exercise.sets.length} sets
                       </Text>
-                    </View>
+                      {exercise.exerciseId ? (
+                        <ChevronRight size={16} color={brand.cream400} strokeWidth={1.8} />
+                      ) : null}
+                    </Pressable>
 
                     {exercise.sets.length === 0 ? (
                       <Text style={styles.emptyText}>No sets were saved for this exercise.</Text>
@@ -224,6 +243,9 @@ const styles = StyleSheet.create({
     color: brand.cream400,
     fontSize: 12,
     fontVariant: ['tabular-nums'],
+  },
+  pressed: {
+    opacity: 0.78,
   },
   setRow: {
     minHeight: 46,
