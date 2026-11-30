@@ -36,6 +36,22 @@ export const colors = {
   borderBrand: 'rgba(249, 115, 22, 0.25)',
 } as const;
 
+/** Documented FitPal brand ramp from documents/design.md, shared with web. */
+export const brand = {
+  wine950: '#1B050C',
+  wine900: '#2A0812',
+  wine800: '#3A0D1A',
+  wine700: '#4A1424',
+  cream100: '#F7F0E4',
+  cream200: '#EADFCB',
+  cream300: '#CBB99F',
+  cream400: '#A89279',
+  clay: '#C9795A',
+  hairline: 'rgba(247, 240, 228, 0.12)',
+  divider: 'rgba(247, 240, 228, 0.08)',
+  hairlineStrong: 'rgba(247, 240, 228, 0.24)',
+} as const;
+
 export const gradients = {
   brand: ['#f97316', '#ea580c'] as const,
   brandHero: ['#fb923c', '#f97316', '#ea580c'] as const,
