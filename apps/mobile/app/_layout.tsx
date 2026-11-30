@@ -29,6 +29,10 @@ export default function RootLayout() {
           <Stack.Screen name="routine/[id]" />
           <Stack.Screen name="routine-builder" />
           <Stack.Screen name="weekly-plan-builder" />
+          <Stack.Screen name="logbook/[id]" />
+          <Stack.Screen name="logbook/exercises" />
+          <Stack.Screen name="logbook/exercise/[id]" />
+          <Stack.Screen name="logbook/records" />
         </Stack>
       </SessionGate>
     </QueryClientProvider>

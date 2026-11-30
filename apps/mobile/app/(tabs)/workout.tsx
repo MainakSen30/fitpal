@@ -40,6 +40,7 @@ import {
   type WorkoutExercise,
 } from '../../src/lib/workout';
 import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
+import { logbookKeys } from '../../src/lib/logbook';
 import { useSessionSnapshot } from '../../src/lib/session';
 import { brand, radii, spacing } from '../../src/theme/tokens';
 
@@ -109,6 +110,7 @@ export default function WorkoutScreen() {
         queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
         queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
         queryClient.invalidateQueries({ queryKey: dashboardKeys.weekly(userId) }),
+        queryClient.invalidateQueries({ queryKey: logbookKeys.all(userId) }),
       ]);
       router.replace('/(tabs)');
     },
