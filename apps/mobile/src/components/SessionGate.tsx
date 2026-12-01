@@ -1,4 +1,5 @@
 import React from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { RotateCcw } from 'lucide-react-native';
 import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -31,10 +32,16 @@ const ERROR_COPY: Record<SessionErrorReason, { title: string; message: string }>
 
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const state = useSessionSnapshot();
+  const queryClient = useQueryClient();
 
   React.useEffect(() => {
     void session.restore();
   }, []);
+
+  // Never let one account's cached profile, plans or logs survive a sign-out.
+  React.useEffect(() => {
+    if (state.status === 'unauthenticated') queryClient.clear();
+  }, [state.status, queryClient]);
 
   if (state.status === 'loading') {
     return (

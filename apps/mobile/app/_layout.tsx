@@ -33,6 +33,12 @@ export default function RootLayout() {
           <Stack.Screen name="logbook/exercises" />
           <Stack.Screen name="logbook/exercise/[id]" />
           <Stack.Screen name="logbook/records" />
+          <Stack.Screen name="profile/personal" />
+          <Stack.Screen name="profile/health" />
+          <Stack.Screen name="profile/goals" />
+          <Stack.Screen name="profile/diet" />
+          <Stack.Screen name="profile/preferences" />
+          <Stack.Screen name="profile/security" />
         </Stack>
       </SessionGate>
     </QueryClientProvider>

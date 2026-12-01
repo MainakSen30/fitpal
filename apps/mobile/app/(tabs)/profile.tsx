@@ -1,231 +1,199 @@
-import React, { useRef } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { Link, router } from 'expo-router';
-import { KeyRound, LogOut, UserRound, Smartphone } from 'lucide-react-native';
-import * as SecureStore from 'expo-secure-store';
-import { AppBackground } from '../../src/components/ui/AppBackground';
-import { BrandLogo } from '../../src/components/ui/BrandLogo';
-import { GlassCard } from '../../src/components/ui/GlassCard';
-import { ScreenEntrance } from '../../src/components/ui/ScreenEntrance';
-import { publicApi } from '../../src/lib/api';
-import { createLogoutService } from '../../src/lib/logout';
-import { session } from '../../src/lib/session';
-import { colors, radii, spacing } from '../../src/theme/tokens';
+import { StyleSheet, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { LogOut } from 'lucide-react-native';
+import {
+  Avatar,
+  FeedbackBanner,
+  MetricCard,
+  ProfileActionButton,
+  ProfileCard,
+  ProfileRow,
+  ProfileScreenShell,
+  SectionTitle,
+} from '../../src/components/profile/ProfileUI';
+import { useNutritionQuery, useProfileLogout, useProfileQuery } from '../../src/components/profile/useProfileData';
+import { calculateAge, calculateBmi, displayWeight, goalLabel } from '../../src/lib/profile';
+import { brand, spacing } from '../../src/theme/tokens';
 
-const logoutService = createLogoutService({
-  getToken: () => SecureStore.getItemAsync('auth_token'),
-  deleteToken: () => SecureStore.deleteItemAsync('auth_token'),
-  post: ({ url, headers }) => publicApi.post(url, undefined, { headers }),
-});
+const valueOrNotSet = (value: string | null | undefined) => value?.trim() || 'Not set';
 
 export default function ProfileScreen() {
-  const loggingOut = useRef(false);
-
-  const performLogout = async () => {
-    if (loggingOut.current) return;
-    loggingOut.current = true;
-    try {
-      const result = await logoutService.revoke();
-      if (result === 'failed') {
-        Alert.alert(
-          'Unable to Sign Out',
-          'The server session may still be active. Check your connection and try again.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Try Again', onPress: performLogout },
-          ],
-        );
-        return;
-      }
-      session.logoutCompleted();
-      router.replace('/(auth)/login');
-    } finally {
-      loggingOut.current = false;
-    }
-  };
-
-  const handleLogout = () => {
-    if (loggingOut.current) return;
-    Alert.alert('Sign Out', 'End this session on this device and the server?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign Out', style: 'destructive', onPress: performLogout },
-    ]);
-  };
+  const profileQuery = useProfileQuery();
+  const nutritionQuery = useNutritionQuery();
+  const { confirm: confirmLogout, busy: logoutBusy } = useProfileLogout();
+  const profile = profileQuery.data;
+  const nutrition = nutritionQuery.data;
+  const age = profile ? calculateAge(profile.dateOfBirth) : null;
+  const bmi = profile ? calculateBmi(profile.weightKg, profile.heightCm) : null;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <AppBackground />
-      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        <ScreenEntrance>
-          <View style={styles.header}>
-            <BrandLogo size={34} />
-            <Text style={styles.headerCaption}>{'Track. Log. Progress.'}</Text>
-          </View>
-        </ScreenEntrance>
-
-        <ScreenEntrance delay={100}>
-          <GlassCard accent style={styles.accountCard}>
-            <View style={styles.avatar}>
-              <UserRound size={30} color={colors.brand400} strokeWidth={1.6} />
-            </View>
-            <View style={styles.accountTextBlock}>
-              <Text style={styles.accountName}>FitPal Member</Text>
-              <Text style={styles.accountStatus}>Signed in on this device</Text>
-            </View>
-          </GlassCard>
-        </ScreenEntrance>
-
-        <ScreenEntrance delay={180}>
-          <Text style={styles.sectionLabel}>{'ACCOUNT'}</Text>
-          <View style={styles.rows}>
-            <Link href="/(auth)/forgot-password" asChild>
-              <TouchableOpacity accessibilityRole="button">
-                <GlassCard style={styles.rowCard}>
-                  <View style={styles.rowInner}>
-                    <View style={styles.rowIconWell}>
-                      <KeyRound size={17} color={colors.brand400} strokeWidth={1.8} />
-                    </View>
-                    <Text style={styles.rowTitle}>Reset Password</Text>
-                    <Text style={styles.rowChevron}>{'\u203A'}</Text>
-                  </View>
-                </GlassCard>
-              </TouchableOpacity>
-            </Link>
-            <GlassCard style={styles.rowCard}>
-              <View style={styles.rowInner}>
-                <View style={styles.rowIconWell}>
-                  <Smartphone size={17} color={colors.brand400} strokeWidth={1.8} />
-                </View>
-                <Text style={styles.rowTitle}>Offline Ready</Text>
-                <Text style={styles.rowChevron}>{'100%'}</Text>
+    <ProfileScreenShell
+      eyebrow="PROFILE"
+      title="Your notebook"
+      description="Identity, body context, goals and account control in one place."
+      loading={profileQuery.isPending}
+      error={profileQuery.message}
+      onRetry={() => void profileQuery.refetch()}
+      refreshing={profileQuery.isFetching}
+      onRefresh={() => {
+        void profileQuery.refetch();
+        void nutritionQuery.refetch();
+      }}
+    >
+      {profile ? (
+        <View style={styles.stack}>
+          <ProfileCard style={styles.identityCard}>
+            <View style={styles.identityTop}>
+              <Avatar name={profile.name} uri={profile.avatarUrl} />
+              <View style={styles.identityText}>
+                <Text style={styles.identityName}>{profile.name}</Text>
+                <Text style={styles.identityEmail}>{profile.email}</Text>
+                <Text style={styles.identityStatus}>
+                  {profile.emailVerified ? 'Email verified' : 'Email not verified'}
+                </Text>
               </View>
-            </GlassCard>
+            </View>
+            <View style={styles.goalLine}>
+              <Text style={styles.goalCaption}>CURRENT GOAL</Text>
+              <Text style={styles.goalValue}>
+                {nutrition ? goalLabel(nutrition.nutritionGoal) : nutritionQuery.isPending ? 'Loading…' : 'Not set'}
+              </Text>
+            </View>
+          </ProfileCard>
+
+          {nutritionQuery.message ? (
+            <View style={styles.feedback}>
+              <FeedbackBanner message={nutritionQuery.message} />
+              <ProfileActionButton
+                title="Retry goals"
+                variant="secondary"
+                onPress={() => void nutritionQuery.refetch()}
+              />
+            </View>
+          ) : null}
+
+          <View style={styles.section}>
+            <SectionTitle title="Identity & body" />
+            <ProfileCard>
+              <ProfileRow
+                label="Name"
+                value={valueOrNotSet(profile.name)}
+                onPress={() => router.push('/profile/personal')}
+              />
+              <ProfileRow
+                label="Date of birth"
+                value={age == null ? valueOrNotSet(profile.dateOfBirth) : `${profile.dateOfBirth} · ${age} years`}
+                onPress={() => router.push('/profile/personal')}
+              />
+              <ProfileRow
+                label="Biological sex"
+                value={valueOrNotSet(profile.biologicalSex)}
+                onPress={() => router.push('/profile/personal')}
+              />
+              <ProfileRow
+                label="Height"
+                value={profile.heightCm == null ? 'Not set' : `${profile.heightCm} cm`}
+                onPress={() => router.push('/profile/health')}
+              />
+              <ProfileRow
+                label="Weight"
+                value={displayWeight(profile.weightKg, profile.unitSystem)}
+                onPress={() => router.push('/profile/health')}
+              />
+              <ProfileRow
+                label="Target weight"
+                value={displayWeight(profile.targetWeightKg, profile.unitSystem)}
+                onPress={() => router.push('/profile/health')}
+              />
+            </ProfileCard>
+            {bmi != null || age != null ? (
+              <View style={styles.metrics}>
+                {bmi != null ? (
+                  <MetricCard label="BMI" value={String(bmi)} note="From your saved height and weight" />
+                ) : null}
+                {age != null ? (
+                  <MetricCard label="Age" value={String(age)} note="From your saved date of birth" />
+                ) : null}
+              </View>
+            ) : null}
           </View>
-        </ScreenEntrance>
 
-        <ScreenEntrance delay={260}>
-          <Text style={styles.sectionLabel}>{'SESSION'}</Text>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel="Sign out"
-            style={styles.signOutButton}
-            onPress={handleLogout}
-            activeOpacity={0.85}
-          >
-            <LogOut size={18} color={colors.error} strokeWidth={1.8} />
-            <Text style={styles.signOutText}>Sign Out</Text>
-          </TouchableOpacity>
-        </ScreenEntrance>
+          <View style={styles.section}>
+            <SectionTitle title="Goals & nutrition" />
+            <ProfileCard>
+              <ProfileRow
+                label="Fitness goal"
+                value={nutrition ? goalLabel(nutrition.nutritionGoal) : 'Not set'}
+                onPress={() => router.push('/profile/goals')}
+              />
+              <ProfileRow
+                label="Dietary preferences"
+                value={nutrition?.dietaryPreferences?.length ? nutrition.dietaryPreferences.join(', ') : 'Not set'}
+                onPress={() => router.push('/profile/diet')}
+              />
+              <ProfileRow
+                label="Budget"
+                value={
+                  nutrition?.budgetAmount && nutrition.budgetPeriod
+                    ? `${nutrition.currencyCode ?? ''} ${nutrition.budgetAmount} / ${nutrition.budgetPeriod}`
+                    : 'Not set'
+                }
+                onPress={() => router.push('/profile/goals')}
+              />
+            </ProfileCard>
+          </View>
 
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
+          <View style={styles.section}>
+            <SectionTitle title="App & account" />
+            <ProfileCard>
+              <ProfileRow
+                label="Preferences"
+                value={`${profile.unitSystem === 'imperial' ? 'Imperial · lb' : 'Metric · kg'} · ${profile.timezone}`}
+                onPress={() => router.push('/profile/preferences')}
+              />
+              <ProfileRow
+                label="Account & security"
+                value={profile.phoneVerified ? 'Phone verified' : valueOrNotSet(profile.phone)}
+                onPress={() => router.push('/profile/security')}
+              />
+              <ProfileRow label="About" value="FitPal · version 1.0.0" onPress={() => router.push('/profile/security')} />
+            </ProfileCard>
+          </View>
+
+          <ProfileActionButton
+            title="Sign out"
+            variant="secondary"
+            loading={logoutBusy}
+            disabled={logoutBusy}
+            onPress={confirmLogout}
+          />
+        </View>
+      ) : null}
+    </ProfileScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-  },
-  scroll: {
-    flexGrow: 1,
-    paddingHorizontal: spacing.lg,
-  },
-  header: {
+  stack: { gap: spacing.xl },
+  identityCard: { paddingVertical: spacing.lg },
+  identityTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  identityText: { flex: 1, gap: 4 },
+  identityName: { color: brand.cream100, fontSize: 20, fontWeight: '500' },
+  identityEmail: { color: brand.cream300, fontSize: 13 },
+  identityStatus: { color: brand.cream400, fontSize: 12 },
+  goalLine: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: spacing.md,
     marginTop: spacing.lg,
-    marginBottom: spacing.xl,
-    alignItems: 'flex-start',
+    paddingTop: spacing.md,
+    borderTopWidth: 1,
+    borderTopColor: brand.divider,
   },
-  headerCaption: {
-    color: colors.textMuted,
-    fontSize: 13,
-    marginTop: spacing.sm,
-  },
-  accountCard: {
-    padding: spacing.lg,
-  },
-  avatar: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    backgroundColor: 'rgba(249, 115, 22, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(249, 115, 22, 0.3)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  accountTextBlock: {
-    marginTop: spacing.md,
-  },
-  accountName: {
-    color: colors.text,
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.3,
-  },
-  accountStatus: {
-    color: colors.textMuted,
-    fontSize: 13,
-    marginTop: 2,
-  },
-  sectionLabel: {
-    color: colors.textFaint,
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 1.4,
-    marginTop: spacing.xl,
-    marginBottom: spacing.md,
-  },
-  rows: {
-    gap: spacing.md,
-  },
-  rowCard: {
-    padding: spacing.md,
-  },
-  rowInner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  rowIconWell: {
-    width: 36,
-    height: 36,
-    borderRadius: 11,
-    backgroundColor: 'rgba(249, 115, 22, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(249, 115, 22, 0.25)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rowTitle: {
-    flex: 1,
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  rowChevron: {
-    color: colors.textFaint,
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  signOutButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    paddingVertical: 16,
-    borderRadius: radii.xl,
-    backgroundColor: 'rgba(239, 68, 68, 0.08)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.3)',
-  },
-  signOutText: {
-    color: colors.error,
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  bottomSpacer: {
-    height: 120,
-  },
+  goalCaption: { color: brand.clay, fontSize: 11, letterSpacing: 1.2 },
+  goalValue: { color: brand.cream100, fontSize: 15, fontWeight: '500' },
+  feedback: { gap: spacing.sm },
+  section: { gap: spacing.sm },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
 });
