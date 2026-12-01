@@ -5,6 +5,7 @@ import {
   mapSignupResult,
   resetSignupCoordinatorForTests,
   signupSchema,
+  toE164,
   toRegisterInput,
   type SignupActions,
 } from './signup';
@@ -20,7 +21,8 @@ const storage = {
 const VALID_VALUES = {
   name: 'Ada Lovelace',
   email: 'ada@example.com',
-  phone: '+14155550123',
+  countryCode: 'US',
+  phone: '4155550123',
   password: 'super-secret-password',
   verificationChannel: 'email' as const,
 };
@@ -35,24 +37,29 @@ beforeEach(() => {
 });
 
 describe('signup screen form contract', () => {
-  it('builds the exact five-field registration request', () => {
+  it('builds the exact five-field registration request with E.164 phone', () => {
     const parsed = signupSchema.parse(VALID_VALUES);
     expect(toRegisterInput(parsed)).toEqual({
       name: VALID_VALUES.name,
       email: VALID_VALUES.email,
-      phone: VALID_VALUES.phone,
+      phone: '+14155550123',
       password: VALID_VALUES.password,
       verificationChannel: VALID_VALUES.verificationChannel,
     });
   });
 
-  it('rejects form input missing phone or verification channel', () => {
-    const { phone: _phone, verificationChannel: _channel, ...missing } = VALID_VALUES;
+  it('composes the dial code and national number', () => {
+    expect(toE164('IN', '98-7654-3210')).toBe('+919876543210');
+  });
+
+  it('rejects form input missing country, phone, or verification channel', () => {
+    const { countryCode: _country, phone: _phone, verificationChannel: _channel, ...missing } = VALID_VALUES;
     expect(signupSchema.safeParse(missing).success).toBe(false);
   });
 
-  it('rejects a phone number without a country code', () => {
-    expect(signupSchema.safeParse({ ...VALID_VALUES, phone: '4155550123' }).success).toBe(false);
+  it('rejects an unknown country or letters in the national number', () => {
+    expect(signupSchema.safeParse({ ...VALID_VALUES, countryCode: '+1' }).success).toBe(false);
+    expect(signupSchema.safeParse({ ...VALID_VALUES, phone: '415callme' }).success).toBe(false);
   });
 });
 
@@ -68,7 +75,7 @@ describe('signup screen service integration', () => {
       body: {
         name: VALID_VALUES.name,
         email: VALID_VALUES.email,
-        phone: VALID_VALUES.phone,
+        phone: '+14155550123',
         password: VALID_VALUES.password,
         verificationChannel: VALID_VALUES.verificationChannel,
       },

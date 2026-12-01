@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { findCountryByCode } from './countries';
 
 export type SignupChannel = 'email' | 'sms';
 
@@ -77,25 +78,33 @@ export type SignupResult =
   | { kind: 'networkFailure' }
   | { kind: 'unexpectedServerError' };
 
-// Backend normalizes with libphonenumber-js. Without that dependency on mobile,
-// require the E.164 shape rather than guessing a default country.
+// The form collects the country and national number separately; the API still
+// receives one E.164 phone string. Broad digit bounds keep obvious typos out
+// while libphonenumber-js on the API remains the source of truth.
+const NATIONAL_PHONE_PATTERN = /^\d{4,14}$/;
 export const E164_PATTERN = /^\+[1-9]\d{7,14}$/;
 
 export const signupSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(100, 'Name is too long'),
   email: z.string().trim().email('Invalid email').max(320, 'Email is too long'),
-  phone: z.string().trim().regex(E164_PATTERN, 'Include your country code, e.g. +14155550123'),
+  countryCode: z.string().refine((code) => Boolean(findCountryByCode(code)), 'Choose your country'),
+  phone: z.string().regex(NATIONAL_PHONE_PATTERN, 'Enter a valid phone number'),
   password: z.string().min(8, 'Password must be at least 8 characters').max(128, 'Password is too long'),
   verificationChannel: z.enum(['email', 'sms']),
 });
 
 export type SignupFormValues = z.infer<typeof signupSchema>;
 
+export function toE164(countryCode: string, nationalNumber: string): string {
+  const country = findCountryByCode(countryCode);
+  return `${country?.dialCode ?? ''}${nationalNumber.replace(/\D/g, '')}`;
+}
+
 export function toRegisterInput(values: SignupFormValues): RegisterInput {
   return {
     name: values.name,
     email: values.email,
-    phone: values.phone,
+    phone: toE164(values.countryCode, values.phone),
     password: values.password,
     verificationChannel: values.verificationChannel,
   };

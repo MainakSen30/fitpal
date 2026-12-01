@@ -52,6 +52,22 @@ export const brand = {
   hairlineStrong: 'rgba(247, 240, 228, 0.24)',
 } as const;
 
+/** Dark auth palette; the legacy colors above are used by other screens. */
+export const authColors = {
+  background: '#2A0812',
+  wine700: '#4A1424',
+  field: 'rgba(247, 240, 228, 0.06)',
+  fieldInset: '#360B19',
+  ink: '#F7F0E4',
+  secondary: '#E5D4C2',
+  muted: '#B996A3',
+  clay: '#D88C6C',
+  hairline: 'rgba(247, 240, 228, 0.18)',
+  divider: 'rgba(247, 240, 228, 0.1)',
+  bevelLight: 'rgba(247, 240, 228, 0.24)',
+  bevelDark: 'rgba(0, 0, 0, 0.42)',
+} as const;
+
 export const gradients = {
   brand: ['#f97316', '#ea580c'] as const,
   brandHero: ['#fb923c', '#f97316', '#ea580c'] as const,
