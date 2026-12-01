@@ -760,8 +760,8 @@ describe("account linking", () => {
       createLoginService().loginWithIdentifier(userEmail, "password123", "203.0.113.77"),
     ).rejects.toThrow("Invalid login credentials");
     expect(await recoveryService.sendCode(userEmail)).toEqual({ status: "ignored" });
-    await expect(recoveryService.resetPassword(userEmail, "123456", "new-password")).rejects.toThrow(
-      "Invalid or expired recovery request",
+    await expect(recoveryService.verifyCode(userEmail, "123456")).rejects.toThrow(
+      "Invalid or expired recovery code",
     );
     expect((await currentUserByEmail(userEmail))?.passwordHash).toBeNull();
   });

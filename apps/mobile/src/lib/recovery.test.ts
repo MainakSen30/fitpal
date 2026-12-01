@@ -1,6 +1,7 @@
 /// <reference types="bun-types" />
 import { beforeEach, describe, expect, it, mock } from 'bun:test';
 import {
+  resetRecoveryPassword,
   sendRecoveryCode,
   verifyRecoveryCode,
   type RecoveryPost,
@@ -93,5 +94,56 @@ describe('password recovery OTP client', () => {
     }));
     const result = await verifyRecoveryCode('ada@example.com', '123456', post);
     expect(result.kind).toBe('error');
+  });
+});
+
+describe('password recovery reset', () => {
+  it('exchanges the in-memory grant and new password', async () => {
+    const result = await resetRecoveryPassword('grant-token', 'new-password', post);
+
+    expect(result).toEqual({ kind: 'reset' });
+    expect(post).toHaveBeenCalledWith({
+      url: '/auth/recovery/reset',
+      body: { resetToken: 'grant-token', newPassword: 'new-password' },
+    });
+  });
+
+  it('rejects an empty grant or out-of-range password without calling the API', async () => {
+    expect((await resetRecoveryPassword('  ', 'new-password', post)).kind).toBe('error');
+    expect((await resetRecoveryPassword('grant-token', 'short', post)).kind).toBe('error');
+    expect(
+      (await resetRecoveryPassword('grant-token', 'x'.repeat(129), post)).kind,
+    ).toBe('error');
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('maps expired grants and rate limits without leaking server details', async () => {
+    post.mockImplementation(async () => ({
+      status: 400,
+      data: { code: 'RESET_GRANT_INVALID', error: 'internal grant detail' },
+    }));
+    const expired = await resetRecoveryPassword('grant-token', 'new-password', post);
+    expect(expired.kind).toBe('error');
+    if (expired.kind === 'error') {
+      expect(expired.message).toContain('expired');
+      expect(expired.message).not.toContain('internal grant detail');
+    }
+
+    post.mockImplementation(async () => ({
+      status: 429,
+      data: { code: 'RATE_LIMITED', error: 'internal rate detail' },
+    }));
+    const limited = await resetRecoveryPassword('grant-token', 'new-password', post);
+    expect(limited.kind).toBe('error');
+    if (limited.kind === 'error') expect(limited.message).toContain('Too many requests');
+  });
+
+  it('keeps network failures generic', async () => {
+    post.mockImplementation(async () => {
+      throw new Error('socket failure');
+    });
+    const result = await resetRecoveryPassword('grant-token', 'new-password', post);
+    expect(result.kind).toBe('error');
+    if (result.kind === 'error') expect(result.message).not.toContain('socket');
   });
 });

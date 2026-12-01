@@ -364,7 +364,6 @@ describeDb("registration and OTP abuse protections", () => {
     for (const [path, payload] of [
       ["/auth/otp/send", { identifier }],
       ["/auth/recovery/send", { identifier }],
-      ["/auth/forgot-password", { email: identifier }],
     ] as const) {
       const response = await api(app, "POST", path, payload, {}, { remoteIp: "203.0.113.70" });
       expect(response.status).toBe(200);
@@ -375,8 +374,8 @@ describeDb("registration and OTP abuse protections", () => {
       ["/auth/otp/verify", { identifier, code: "123456" }],
       ["/auth/signup/verify", { userId: crypto.randomUUID(), channel: "email", code: "123456" }],
       ["/auth/signup/resend", { userId: crypto.randomUUID() }],
-      ["/auth/recovery/reset", { identifier, code: "123456", newPassword: "password123" }],
-      ["/auth/reset-password", { token: "x", password: "password123" }],
+      ["/auth/recovery/verify", { identifier, otp: "123456" }],
+      ["/auth/recovery/reset", { resetToken: "x", newPassword: "password123" }],
     ] as const) {
       const response = await api(app, "POST", path, payload, {}, { remoteIp: "203.0.113.70" });
       expect(response.status).toBe(429);
@@ -409,9 +408,14 @@ describeDb("registration and OTP abuse protections", () => {
     expect((await api(failingApp, "POST", "/auth/recovery/send", { identifier: user.email })).status).toBe(200);
     fail = false;
 
-    const reset = await api(app, "POST", "/auth/recovery/reset", {
+    const verified = await api(app, "POST", "/auth/recovery/verify", {
       identifier: user.email,
-      code: originalCode,
+      otp: originalCode,
+    });
+    expect(verified.status).toBe(200);
+    const resetToken = (await verified.json() as { resetToken: string }).resetToken;
+    const reset = await api(app, "POST", "/auth/recovery/reset", {
+      resetToken,
       newPassword: "after-failed-resend",
     });
     expect(reset.status).toBe(200);
@@ -460,8 +464,11 @@ describeDb("request and session hardening", () => {
       password: "password123",
     })).status).toBe(400);
     expect((await api(app, "POST", "/auth/recovery/reset", {
-      identifier: email("oversized"),
-      code: "123456",
+      resetToken: oversized,
+      newPassword: "password123",
+    })).status).toBe(400);
+    expect((await api(app, "POST", "/auth/recovery/reset", {
+      resetToken: "x".repeat(43),
       newPassword: oversized,
     })).status).toBe(400);
     expect((await api(app, "POST", "/auth/login", "{")).status).toBe(400);

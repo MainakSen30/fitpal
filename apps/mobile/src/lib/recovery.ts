@@ -2,7 +2,7 @@ import type { AxiosInstance } from 'axios';
 import { isOtpComplete } from './otp';
 
 export type RecoveryRequest = {
-  url: '/auth/recovery/send' | '/auth/recovery/verify';
+  url: '/auth/recovery/send' | '/auth/recovery/verify' | '/auth/recovery/reset';
   body: unknown;
 };
 
@@ -16,6 +16,10 @@ export type RecoverySendResult =
 
 export type RecoveryVerifyResult =
   | { kind: 'verified'; resetToken: string; expiresIn: number }
+  | { kind: 'error'; message: string };
+
+export type RecoveryResetResult =
+  | { kind: 'reset' }
   | { kind: 'error'; message: string };
 
 /** Public client only. Recovery must never inherit a session or write one. */
@@ -82,6 +86,22 @@ export async function sendRecoveryCode(
   }
 }
 
+function resetMessageFromResponse(data: unknown, fallback: string): string {
+  const payload = data as { code?: unknown } | undefined;
+  const code = typeof payload?.code === 'string' ? payload.code : undefined;
+
+  switch (code) {
+    case 'RESET_GRANT_INVALID':
+      return 'That reset session has expired. Start again.';
+    case 'RATE_LIMITED':
+      return 'Too many requests. Please try again later.';
+    case 'VALIDATION_ERROR':
+      return 'Use a new password between 8 and 128 characters.';
+    default:
+      return fallback;
+  }
+}
+
 export async function verifyRecoveryCode(
   identifier: string,
   code: string,
@@ -118,6 +138,38 @@ export async function verifyRecoveryCode(
       message: messageFromResponse(
         response.data,
         "We couldn't verify that code. Please try again.",
+      ),
+    };
+  } catch {
+    return {
+      kind: 'error',
+      message: "We couldn't reach FitPal. Check your connection and try again.",
+    };
+  }
+}
+
+export async function resetRecoveryPassword(
+  resetToken: string,
+  newPassword: string,
+  post: RecoveryPost,
+): Promise<RecoveryResetResult> {
+  if (!resetToken.trim()) {
+    return { kind: 'error', message: 'That reset session has expired. Start again.' };
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    return { kind: 'error', message: 'Use a new password between 8 and 128 characters.' };
+  }
+  try {
+    const response = await post({
+      url: '/auth/recovery/reset',
+      body: { resetToken, newPassword },
+    });
+    if (response.status >= 200 && response.status < 300) return { kind: 'reset' };
+    return {
+      kind: 'error',
+      message: resetMessageFromResponse(
+        response.data,
+        "We couldn't update your password. Please try again.",
       ),
     };
   } catch {

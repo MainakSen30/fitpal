@@ -2,7 +2,6 @@ import { hash, verify } from "@node-rs/bcrypt";
 import {
   otpChallenges,
   otpVerificationStates,
-  passwordResetTokens,
   users,
   type User,
 } from "@fitpal/database";
@@ -79,6 +78,13 @@ function phone() {
 
 function wrongCode(code: string) {
   return code === "000000" ? "111111" : "000000";
+}
+
+async function recoveryGrant(app: Hono, identifier: string, otp: string) {
+  const response = await api(app, "POST", "/auth/recovery/verify", { identifier, otp });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("set-cookie")).toBeNull();
+  return (await json(response)).resetToken as string;
 }
 
 function track(token: unknown) {
@@ -925,14 +931,15 @@ describeDb("password recovery journey", () => {
       });
       expect(send.status).toBe(200);
       expect(await json(send)).toEqual({ success: true });
-      const code = kind === "email"
-        ? sent.email[sent.email.length - 1]?.code
-        : sent.sms[sent.sms.length - 1]?.code;
+      const identifier = kind === "email" ? user.email : user.phone;
+      const code = sent.email[sent.email.length - 1]?.code;
       expect(code).toMatch(/^\d{6}$/);
+      expect(sent.email[sent.email.length - 1]?.to).toBe(user.email);
+      expect(sent.sms).toEqual([]);
+      const resetToken = await recoveryGrant(app, identifier as string, code as string);
 
       const reset = await api(app, "POST", "/auth/recovery/reset", {
-        identifier: kind === "email" ? user.email : user.phone,
-        code,
+        resetToken,
         newPassword,
       });
       expect(reset.status).toBe(200);
@@ -1005,38 +1012,35 @@ describeDb("password recovery journey", () => {
     const loginCode = sent.email[sent.email.length - 1]?.code as string;
     expect(loginCode).not.toBe(code);
 
-    const crossed = await api(app, "POST", "/auth/recovery/reset", {
+    const crossed = await api(app, "POST", "/auth/recovery/verify", {
       identifier: user.email,
-      code: loginCode,
-      newPassword: "crossed-password",
+      otp: loginCode,
     });
-    expect(crossed.status).toBe(400);
+    expect(crossed.status).toBe(401);
     expect(await verify("password123", (await currentUser(user.id))?.passwordHash as string))
       .toBe(true);
     expect((await currentUser(user.id))?.sessionVersion).toBe(0);
 
     clock.value += 11 * 60 * 1000;
-    const expired = await api(app, "POST", "/auth/recovery/reset", {
+    const expired = await api(app, "POST", "/auth/recovery/verify", {
       identifier: user.email,
-      code,
-      newPassword: "expired-password",
+      otp: code,
     });
-    expect(expired.status).toBe(400);
+    expect(expired.status).toBe(401);
     expect(await verify("password123", (await currentUser(user.id))?.passwordHash as string))
       .toBe(true);
 
     clock.value += 61_000;
     await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
     const fresh = sent.email[sent.email.length - 1]?.code as string;
+    const resetToken = await recoveryGrant(app, user.email, fresh);
     const [first, second] = await Promise.all([
       api(app, "POST", "/auth/recovery/reset", {
-        identifier: user.email,
-        code: fresh,
+        resetToken,
         newPassword: "concurrent-one",
       }),
       api(app, "POST", "/auth/recovery/reset", {
-        identifier: user.email,
-        code: fresh,
+        resetToken,
         newPassword: "concurrent-two",
       }),
     ]);
@@ -1045,15 +1049,14 @@ describeDb("password recovery journey", () => {
     expect(await me(app, session)).toEqual({ user: null });
 
     const replay = await api(app, "POST", "/auth/recovery/reset", {
-      identifier: user.email,
-      code: fresh,
+      resetToken,
       newPassword: "replay-password",
     });
     expect(replay.status).toBe(400);
     expect((await currentUser(user.id))?.sessionVersion).toBe(1);
   });
 
-  it("keeps legacy reset-link compatibility one-time and session-revoking", async () => {
+  it("disables the reset-link endpoints instead of issuing new links", async () => {
     const clock = { value: Date.now() };
     const app = appFor(makeServices(makeEngine(clock).engine));
     const user = await createUser("legacy-link", { emailVerified: true });
@@ -1062,28 +1065,19 @@ describeDb("password recovery journey", () => {
       password: "password123",
     });
     const session = track((await json(login)).token) as string;
-    const token = crypto.randomUUID() + crypto.randomUUID();
-    await db.insert(passwordResetTokens).values({
-      userId: user.id,
-      tokenHash: crypto.createHash("sha256").update(token).digest("hex"),
-      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
-    });
+
+    const forgot = await api(app, "POST", "/auth/forgot-password", { email: user.email });
+    expect(forgot.status).toBe(410);
+    expect(await json(forgot)).toMatchObject({ code: "RECOVERY_LINK_FLOW_DISABLED" });
 
     const reset = await api(app, "POST", "/auth/reset-password", {
-      token,
+      token: crypto.randomUUID(),
       password: "legacy-link-password",
     });
-    expect(reset.status).toBe(200);
-    expect(await verify("legacy-link-password", (await currentUser(user.id))?.passwordHash as string))
+    expect(reset.status).toBe(410);
+    expect(await verify("password123", (await currentUser(user.id))?.passwordHash as string))
       .toBe(true);
-    expect((await currentUser(user.id))?.sessionVersion).toBe(1);
-    expect(await me(app, session)).toEqual({ user: null });
-
-    const replay = await api(app, "POST", "/auth/reset-password", {
-      token,
-      password: "legacy-replay-password",
-    });
-    expect(replay.status).toBe(400);
+    expect(await me(app, session)).toMatchObject({ user: { id: user.id } });
   });
 });
 
@@ -1227,12 +1221,11 @@ describeDb("Google OAuth and mobile exchange journey", () => {
     });
     expect(recoverySend.status).toBe(200);
     expect(await json(recoverySend)).toEqual({ success: true });
-    const recoveryReset = await api(app, "POST", "/auth/recovery/reset", {
+    const recoveryVerify = await api(app, "POST", "/auth/recovery/verify", {
       identifier: userEmail,
-      code: "123456",
-      newPassword: "upgrade-attempt",
+      otp: "123456",
     });
-    expect(recoveryReset.status).toBe(400);
+    expect(recoveryVerify.status).toBe(401);
     expect((await userByEmail(userEmail))?.passwordHash).toBeNull();
   });
 });
@@ -1279,9 +1272,9 @@ describeDb("session lifecycle and revocation journey", () => {
     const app = appFor(makeServices(engine));
     await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
     const code = sent.email[sent.email.length - 1]?.code as string;
+    const resetToken = await recoveryGrant(app, user.email, code);
     const reset = await api(app, "POST", "/auth/recovery/reset", {
-      identifier: user.email,
-      code,
+      resetToken,
       newPassword: "lifecycle-password",
     });
     expect(reset.status).toBe(200);
@@ -1380,12 +1373,12 @@ describeDb("session lifecycle and revocation journey", () => {
     const token = track((await json(login)).token) as string;
     await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
     const code = sent.email[sent.email.length - 1]?.code as string;
+    const resetToken = await recoveryGrant(app, user.email, code);
     await redis.set(sessionVersionKey(user.id), "0", "EX", 60);
 
     await withRedisFailure("set", async () => {
       const reset = await api(app, "POST", "/auth/recovery/reset", {
-        identifier: user.email,
-        code,
+        resetToken,
         newPassword: "cache-failure-password",
       });
       expect(reset.status).toBe(200);
@@ -1411,12 +1404,12 @@ describeDb("session lifecycle and revocation journey", () => {
     const token = track((await json(login)).token) as string;
     await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
     const code = sent.email[sent.email.length - 1]?.code as string;
+    const resetToken = await recoveryGrant(app, user.email, code);
 
     const [validation, reset] = await Promise.all([
       api(app, "GET", "/auth/me", undefined, { Authorization: `Bearer ${token}` }),
       api(app, "POST", "/auth/recovery/reset", {
-        identifier: user.email,
-        code,
+        resetToken,
         newPassword: "concurrent-http-password",
       }),
     ]);
@@ -1463,10 +1456,9 @@ describeDb("cross-feature isolation", () => {
         code: recoveryCode,
         purpose: "login",
       }),
-      api(app, "POST", "/auth/recovery/reset", {
+      api(app, "POST", "/auth/recovery/verify", {
         identifier: user.email,
-        code: loginCode,
-        newPassword: "crossed-password",
+        otp: loginCode,
       }),
       api(app, "POST", "/auth/verification/verify", {
         channel: "sms",
@@ -1515,11 +1507,10 @@ describeDb("cross-feature isolation", () => {
     await api(app, "POST", "/auth/recovery/send", { identifier: lockUser.email });
     const code = sent.email[sent.email.length - 1]?.code as string;
     for (let i = 0; i < 5; i++) {
-      expect((await api(app, "POST", "/auth/recovery/reset", {
+      expect((await api(app, "POST", "/auth/recovery/verify", {
         identifier: lockUser.email,
-        code: wrongCode(code),
-        newPassword: "never-applied",
-      })).status).toBe(400);
+        otp: wrongCode(code),
+      })).status).toBe(401);
     }
     expect((await verificationState(lockUser.id, "password_recovery"))?.failedAttempts).toBe(5);
     expect(await verify("password123", (await currentUser(lockUser.id))?.passwordHash as string))
@@ -1579,20 +1570,25 @@ describeDb("cross-feature isolation", () => {
       const loginCode = sent.email[sent.email.length - 1]?.code as string;
       await api(app, "POST", "/auth/recovery/send", { identifier: input.email });
       const recoveryCode = sent.email[sent.email.length - 1]?.code as string;
-      const badReset = await api(app, "POST", "/auth/recovery/reset", {
+      const badReset = await api(app, "POST", "/auth/recovery/verify", {
         identifier: input.email,
-        code: loginCode,
+        otp: loginCode,
+      });
+      const resetToken = await recoveryGrant(app, input.email, recoveryCode);
+      const goodReset = await api(app, "POST", "/auth/recovery/reset", {
+        resetToken,
         newPassword: "new-password-value",
       });
 
       const loginBody = await json(login);
       const bodies = await Promise.all(
-        [registered, verified, login, badLogin, badReset].map((response) => response.clone().text()),
+        [registered, verified, login, badLogin, badReset, goodReset].map((response) => response.clone().text()),
       );
       const output = `${bodies.join("\n")}\n${logs.join("\n")}`;
       expect(output).not.toContain(signupCode);
       expect(output).not.toContain(loginCode);
       expect(output).not.toContain(recoveryCode);
+      expect(output).not.toContain(resetToken);
       expect(output).not.toContain("definitely-wrong-password");
       expect(output).not.toContain(pepper);
       expect(output).not.toContain(process.env.GOOGLE_CLIENT_SECRET as string);

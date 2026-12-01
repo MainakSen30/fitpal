@@ -122,14 +122,6 @@ function otpFrom(message: SentMessage): string {
   return code;
 }
 
-function resetTokenFrom(message: SentMessage): string {
-  const link = message.text.match(/http:\/\/localhost:3002\/reset-password\?token=\S+/)?.[0];
-  if (!link) throw new Error("Password reset email did not contain a reset link");
-  const token = new URL(link).searchParams.get("token");
-  if (!token) throw new Error("Reset link did not contain a token");
-  return token;
-}
-
 describe("OTP email flow", () => {
   it("emails a login code through the centralized engine", async () => {
     await auth.sendOtp(user.email, "login");
@@ -160,9 +152,13 @@ describe("OTP email flow", () => {
   });
 });
 
-describe("password reset email flow", () => {
-  it("emails a reset link and stores only the token hash", async () => {
-    await auth.sendPasswordResetEmail(user.email);
+describe("password recovery email flow", () => {
+  it("emails a code with expiry and safety wording, never a reset link", async () => {
+    await sendOtpEmail({
+      to: user.email,
+      code: "654321",
+      purpose: "password_recovery",
+    });
 
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
@@ -170,53 +166,26 @@ describe("password reset email flow", () => {
       subject: "Reset your FitPal password",
       from: "FitPal <support.fitpal@gmail.com>",
     });
-    expect(sent[0].text).toContain("Hi Athlete,");
-
-    const token = resetTokenFrom(sent[0]);
-    expect(sent[0].html).toContain("token=");
-
-    expect(state.inserted).toHaveLength(1);
-    const row = state.inserted[0].values;
-    expect(row.userId).toBe(user.id);
-    expect(row.tokenHash).toBe(crypto.createHash("sha256").update(token).digest("hex"));
-    expect(row.tokenHash).not.toBe(token);
-
-    const expiresAt = row.expiresAt as Date;
-    const minutes = (expiresAt.getTime() - Date.now()) / 60_000;
-    expect(minutes).toBeGreaterThan(59);
-    expect(minutes).toBeLessThanOrEqual(60);
-  });
-
-  it("stays silent for an unknown email so accounts cannot be enumerated", async () => {
-    state.users = [];
-
-    await auth.sendPasswordResetEmail("missing@example.com");
-
-    expect(sent).toHaveLength(0);
+    expect(sent[0].text).toContain("654321");
+    expect(sent[0].text).toContain("expires in 10 minutes");
+    expect(sent[0].text).toContain("Never share it with anyone");
+    expect(sent[0].text).toContain("If you did not request this, you can ignore this email");
+    expect(sent[0].html).not.toContain("reset-password?token");
+    expect(sent[0].html).not.toContain("http://localhost:3002/reset-password");
     expect(state.inserted).toHaveLength(0);
   });
 
-  it("does not issue links for unverified emails or passwordless accounts", async () => {
-    state.users = [{ ...user, emailVerified: false }];
-    await auth.sendPasswordResetEmail(user.email);
-    expect(sent).toHaveLength(0);
-    expect(state.inserted).toHaveLength(0);
-
-    state.users = [{ ...user, passwordHash: null }];
-    await auth.sendPasswordResetEmail(user.email);
-    expect(sent).toHaveLength(0);
-    expect(state.inserted).toHaveLength(0);
-  });
-
-  it("fails instead of reporting success when SMTP rejects the message", async () => {
-    sendError = Object.assign(new Error("550 5.1.1 User unknown"), {
+  it("fails when SMTP rejects the recovery code email", async () => {
+    sendError = Object.assign(new Error("550 rejected"), {
       code: "EENVELOPE",
       responseCode: 550,
     });
 
-    await expect(auth.sendPasswordResetEmail(user.email)).rejects.toThrow(
-      "Email delivery failed (rejected)",
-    );
+    await expect(sendOtpEmail({
+      to: user.email,
+      code: "654321",
+      purpose: "password_recovery",
+    })).rejects.toThrow("Email delivery failed (rejected)");
     expect(sent).toHaveLength(0);
   });
 
@@ -231,9 +200,7 @@ describe("password reset email flow", () => {
     try {
       await auth.sendOtp(user.email, "login");
       const otp = otpFrom(sent[0]);
-
-      await auth.sendPasswordResetEmail(user.email);
-      const token = resetTokenFrom(sent[1]);
+      await sendOtpEmail({ to: user.email, code: "654321", purpose: "password_recovery" });
 
       sendError = Object.assign(new Error("550 rejected"), {
         code: "EENVELOPE",
@@ -246,7 +213,7 @@ describe("password reset email flow", () => {
       const logs = JSON.stringify(loggers.flatMap((logger) => logger.mock.calls));
       expect(logs).not.toContain("app-password-value");
       expect(logs).not.toContain(otp);
-      expect(logs).not.toContain(token);
+      expect(logs).not.toContain("654321");
     } finally {
       for (const logger of loggers) logger.mockRestore();
     }

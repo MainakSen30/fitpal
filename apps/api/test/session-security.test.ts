@@ -15,7 +15,6 @@ import { createAuthRoutes } from "../src/routes/auth";
 import {
   createSession,
   deleteAccount,
-  resetPassword,
   validateSession,
 } from "../src/services/auth";
 import { loadOtpConfig } from "../src/services/otp/config";
@@ -30,9 +29,8 @@ const run = crypto.randomUUID().slice(0, 8);
 const createdEmails: string[] = [];
 const createdUserIds: string[] = [];
 const createdSessions: string[] = [];
-const otpConfig = loadOtpConfig({
-  OTP_PEPPER: "test-only-otp-pepper-at-least-32-characters-long",
-});
+const pepper = "test-only-otp-pepper-at-least-32-characters-long";
+const otpConfig = loadOtpConfig({ OTP_PEPPER: pepper });
 
 type UserOptions = {
   emailVerified?: boolean;
@@ -111,6 +109,7 @@ function makeOtp() {
   const service = createRecoveryService({
     otp: engine,
     hashPassword: (password) => hash(password, 4),
+    pepper,
   });
   return { sent, service };
 }
@@ -123,12 +122,19 @@ async function json(response: Response) {
   return (await response.json()) as Record<string, unknown>;
 }
 
-async function issueResetToken(userId: string) {
-  const token = crypto.randomUUID() + crypto.randomUUID();
+function grantHash(token: string) {
+  return crypto
+    .createHmac("sha256", pepper)
+    .update(`password-reset-grant\0${token}`)
+    .digest("hex");
+}
+
+async function issueGrant(userId: string, expiresAt = new Date(Date.now() + 10 * 60 * 1000)) {
+  const token = crypto.randomBytes(32).toString("base64url");
   await db.insert(passwordResetTokens).values({
     userId,
-    tokenHash: crypto.createHash("sha256").update(token).digest("hex"),
-    expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    tokenHash: grantHash(token),
+    expiresAt,
   });
   return token;
 }
@@ -231,8 +237,9 @@ describeDb("session security", () => {
     await service.sendCode(user.email);
     const code = sent[sent.length - 1]?.code;
     expect(code).toMatch(/^\d{6}$/);
+    const verified = await service.verifyCode(user.email, code as string);
 
-    await service.resetPassword(user.email, code as string, "new-password");
+    await service.resetPassword(verified.resetToken, "new-password");
     expect((await currentUser(user.id))?.sessionVersion).toBe(1);
     expect(await verify("new-password", (await currentUser(user.id))?.passwordHash as string)).toBe(true);
     for (const session of sessions) expect(await validateSession(session)).toBeNull();
@@ -249,28 +256,30 @@ describeDb("session security", () => {
     const code = sent[sent.length - 1]?.code as string;
     const wrong = code === "000000" ? "111111" : "000000";
 
-    await expect(service.resetPassword(user.email, wrong, "wrong-password")).rejects.toThrow(
-      "Invalid or expired recovery request",
+    await expect(service.verifyCode(user.email, wrong)).rejects.toThrow(
+      "Invalid or expired recovery code",
     );
     expect((await currentUser(user.id))?.sessionVersion).toBe(0);
     expect(await validateSession(session)).toMatchObject({ userId: user.id, version: 0 });
 
-    await service.resetPassword(user.email, code, "new-password");
-    await expect(service.resetPassword(user.email, code, "replay-password")).rejects.toThrow(
-      "Invalid or expired recovery request",
+    const verified = await service.verifyCode(user.email, code);
+    await service.resetPassword(verified.resetToken, "new-password");
+    await expect(service.resetPassword(verified.resetToken, "replay-password")).rejects.toThrow(
+      "Invalid or expired reset grant",
     );
     expect((await currentUser(user.id))?.sessionVersion).toBe(1);
     expect(await verify("new-password", (await currentUser(user.id))?.passwordHash as string)).toBe(true);
     expect(await validateSession(session)).toBeNull();
   });
 
-  it("keeps the legacy reset flow atomic and revoking", async () => {
-    const user = await createUser("legacy-atomic", { emailVerified: true });
+  it("keeps reset-grant consumption atomic and revoking", async () => {
+    const user = await createUser("grant-atomic", { emailVerified: true });
     const session = track(await createSession(user.id));
-    const token = await issueResetToken(user.id);
+    const token = await issueGrant(user.id);
+    const { service } = makeOtp();
     const results = await Promise.allSettled([
-      resetPassword(token, "legacy-one"),
-      resetPassword(token, "legacy-two"),
+      service.resetPassword(token, "grant-one"),
+      service.resetPassword(token, "grant-two"),
     ]);
     expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
     expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
@@ -293,12 +302,12 @@ describeDb("session security", () => {
   it("cannot keep a stale session alive after a cache update failure during reset", async () => {
     const user = await createUser("cache-failure", { emailVerified: true });
     const session = track(await createSession(user.id));
-    const token = await issueResetToken(user.id);
+    const token = await issueGrant(user.id);
     await redis.set(versionCacheKey(user.id), "0", "EX", 60);
 
     await withRedisFailure("set", async () => {
       await withRedisFailure("del", async () => {
-        await resetPassword(token, "new-password");
+        await makeOtp().service.resetPassword(token, "new-password");
         expect(await validateSession(session)).toBeNull();
         const fresh = track(await createSession(user.id));
         expect(await validateSession(fresh)).toMatchObject({ userId: user.id, version: 1 });
@@ -310,9 +319,12 @@ describeDb("session security", () => {
   it("does not leave a revoked session usable after a concurrent reset", async () => {
     const user = await createUser("concurrent-reset", { emailVerified: true });
     const session = track(await createSession(user.id));
-    const token = await issueResetToken(user.id);
+    const token = await issueGrant(user.id);
 
-    const [, reset] = await Promise.all([validateSession(session), resetPassword(token, "new-password")]);
+    const [, reset] = await Promise.all([
+      validateSession(session),
+      makeOtp().service.resetPassword(token, "new-password"),
+    ]);
     await reset;
     expect(await validateSession(session)).toBeNull();
     const fresh = track(await createSession(user.id));
