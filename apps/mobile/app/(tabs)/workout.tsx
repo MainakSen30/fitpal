@@ -22,6 +22,8 @@ import {
   DashboardSkeleton,
 } from '../../src/components/dashboard/DashboardUI';
 import { RestTimerCard } from '../../src/components/rest-timer';
+import { useRestTimer } from '../../src/lib/rest-timer-provider';
+import { findWorkoutSetContext, shouldStartRestTimerAfterSetMutation } from '../../src/lib/workout-rest-timer';
 import {
   dashboardErrorMessage,
   dashboardKeys,
@@ -48,6 +50,7 @@ import { brand, radii, spacing } from '../../src/theme/tokens';
 export default function WorkoutScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const restTimer = useRestTimer();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
@@ -76,13 +79,30 @@ export default function WorkoutScreen() {
   }, [workoutsQuery.refetch, detailQuery.refetch, activeWorkout]);
 
   const setMutation = useMutation({
-    mutationFn: (variables: { setId: string; completed: boolean }) =>
+    mutationFn: (variables: {
+      setId: string;
+      completed: boolean;
+      exerciseName?: string;
+      setNumber?: number;
+    }) =>
       updateWorkoutSet(activeWorkout?.id as string, variables.setId, {
         completed: variables.completed,
       }),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       if (activeWorkout) {
         void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+      }
+      if (
+        shouldStartRestTimerAfterSetMutation({
+          completed: variables.completed,
+          exerciseName: variables.exerciseName,
+          setNumber: variables.setNumber,
+        })
+      ) {
+        restTimer.start(undefined, {
+          ...(variables.exerciseName ? { exerciseName: variables.exerciseName } : {}),
+          ...(typeof variables.setNumber === 'number' ? { setNumber: variables.setNumber } : {}),
+        });
       }
     },
     onError: (error) => Alert.alert('Unable to update set', workoutErrorMessage(error)),
@@ -107,6 +127,7 @@ export default function WorkoutScreen() {
   const completeMutation = useMutation({
     mutationFn: () => completeWorkout(activeWorkout?.id as string),
     onSuccess: async () => {
+      restTimer.skip();
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
         queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
@@ -201,7 +222,14 @@ export default function WorkoutScreen() {
             completing={completeMutation.isPending}
             pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
             pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
-            onToggleSet={(setId, completed) => setMutation.mutate({ setId, completed })}
+            onToggleSet={(setId, completed, context) =>
+              setMutation.mutate({
+                setId,
+                completed,
+                ...(context?.exerciseName ? { exerciseName: context.exerciseName } : {}),
+                ...(typeof context?.setNumber === 'number' ? { setNumber: context.setNumber } : {}),
+              })
+            }
             onAddSet={(exercise) => addSetMutation.mutate(exercise)}
             onFinish={confirmComplete}
           />
@@ -228,7 +256,11 @@ function WorkoutLog({
   completing: boolean;
   pendingSetId: string | null;
   pendingAddExerciseId: string | null;
-  onToggleSet: (setId: string, completed: boolean) => void;
+  onToggleSet: (
+    setId: string,
+    completed: boolean,
+    context?: { exerciseName?: string; setNumber?: number },
+  ) => void;
   onAddSet: (exercise: WorkoutExercise) => void;
   onFinish: () => void;
 }) {
@@ -280,7 +312,12 @@ function WorkoutLog({
                       }`}
                       accessibilityState={{ checked: set.completed, disabled: pending }}
                       disabled={pending}
-                      onPress={() => onToggleSet(set.id, !set.completed)}
+                      onPress={() =>
+                        onToggleSet(set.id, !set.completed, {
+                          exerciseName: exercise.exerciseNameSnapshot,
+                          setNumber: set.setNumber,
+                        })
+                      }
                       style={({ pressed }) => [styles.setRow, pressed && styles.pressed]}
                     >
                       <Text style={styles.setIndex}>{set.setNumber}</Text>
