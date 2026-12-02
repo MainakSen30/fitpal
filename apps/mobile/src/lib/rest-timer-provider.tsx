@@ -77,6 +77,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
   const [configuredDurationSeconds, setConfiguredDurationSeconds] = useState(
     REST_TIMER_DEFAULT_SECONDS,
   );
+  const [appIsActive, setAppIsActive] = useState(() => AppState.currentState === 'active');
   const completionNotifiedRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
@@ -91,7 +92,9 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const handleAppStateChange = (next: AppStateStatus) => {
-      if (shouldSyncRestTimerOnAppState(next)) {
+      const isActive = shouldSyncRestTimerOnAppState(next);
+      setAppIsActive(isActive);
+      if (isActive) {
         syncNow();
       }
     };
@@ -110,7 +113,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (state.status === 'complete') {
-      if (shouldNotifyRestTimerCompletion(state.status, AppState.currentState, completionNotifiedRef.current)) {
+      if (shouldNotifyRestTimerCompletion(state.status, appIsActive ? 'active' : 'background', completionNotifiedRef.current)) {
         completionNotifiedRef.current = true;
         try {
           Vibration.vibrate(120);
@@ -121,7 +124,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     completionNotifiedRef.current = false;
-  }, [state.status]);
+  }, [state.status, appIsActive]);
 
   const start = useCallback((seconds?: number, context?: RestTimerContext) => {
     const duration = seconds ?? configuredDurationSeconds;

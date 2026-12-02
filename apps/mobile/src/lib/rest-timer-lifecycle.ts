@@ -12,3 +12,13 @@ export function shouldNotifyRestTimerCompletion(
 export function shouldSyncRestTimerOnAppState(next: AppStateStatus | string): boolean {
   return next === 'active';
 }
+
+export function getRestTimerCompletionNotificationAction(input: {
+  status: RestTimerStatus;
+  appState: AppStateStatus | string | null | undefined;
+  alreadyNotified: boolean;
+}): 'notify' | 'none' {
+  return shouldNotifyRestTimerCompletion(input.status, input.appState, input.alreadyNotified)
+    ? 'notify'
+    : 'none';
+}
