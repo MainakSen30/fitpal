@@ -21,6 +21,7 @@ import {
   DashboardErrorState,
   DashboardSkeleton,
 } from '../../src/components/dashboard/DashboardUI';
+import { RestTimerCard } from '../../src/components/rest-timer';
 import {
   dashboardErrorMessage,
   dashboardKeys,
@@ -235,6 +236,8 @@ function WorkoutLog({
 
   return (
     <View style={styles.stack}>
+      <RestTimerCard />
+
       <DashboardCard>
         <Text style={styles.progressText}>
           {progress.completed} of {progress.total} sets complete
