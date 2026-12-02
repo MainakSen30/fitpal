@@ -367,3 +367,43 @@ describe('auto-start eligibility', () => {
     expect(canAutoStartRestTimer({ setCompleted: true, hasActiveWorkout: false })).toBe(false);
   });
 });
+
+describe('long elapsed reconciliation', () => {
+  it('keeps running timer accurate before deadline after long period', () => {
+    const running = startRestTimer(90, 1_000);
+    const synced = syncRestTimer(running, 61_000);
+    expect(synced.status).toBe('running');
+    expect(restTimerRemainingMs(synced, 61_000)).toBe(30_000);
+  });
+
+  it('completes running timer exactly at deadline', () => {
+    const running = startRestTimer(90, 1_000);
+    const synced = syncRestTimer(running, 91_000);
+    expect(synced).toEqual({ status: 'complete', durationMs: 90_000 });
+  });
+
+  it('completes running timer after long elapsed period past deadline', () => {
+    const running = startRestTimer(30, 1_000, { exerciseName: 'Squat', setNumber: 2 });
+    const synced = syncRestTimer(running, 1_000_000);
+    expect(synced).toEqual({
+      status: 'complete',
+      durationMs: 30_000,
+      context: { exerciseName: 'Squat', setNumber: 2 },
+    });
+  });
+
+  it('preserves paused remaining duration after long elapsed period', () => {
+    const paused = pauseRestTimer(startRestTimer(90, 0), 30_000);
+    expect(paused.status).toBe('paused');
+    const synced = syncRestTimer(paused, 9_999_999);
+    expect(synced).toEqual(paused);
+    expect(restTimerRemainingMs(synced, 9_999_999)).toBe(60_000);
+  });
+
+  it('keeps idle timer idle after long elapsed period', () => {
+    const idle = createRestTimerState();
+    const synced = syncRestTimer(idle, 9_999_999);
+    expect(synced).toEqual(idle);
+    expect(restTimerRemainingMs(synced, 9_999_999)).toBe(0);
+  });
+});

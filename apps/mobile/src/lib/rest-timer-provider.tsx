@@ -8,7 +8,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Vibration } from 'react-native';
+import { AppState, Vibration, type AppStateStatus } from 'react-native';
+import {
+  shouldNotifyRestTimerCompletion,
+  shouldSyncRestTimerOnAppState,
+} from './rest-timer-lifecycle';
 import {
   REST_TIMER_DEFAULT_SECONDS,
   adjustRestTimerDuration,
@@ -86,6 +90,18 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   useEffect(() => {
+    const handleAppStateChange = (next: AppStateStatus) => {
+      if (shouldSyncRestTimerOnAppState(next)) {
+        syncNow();
+      }
+    };
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+    return () => {
+      subscription.remove();
+    };
+  }, [syncNow]);
+
+  useEffect(() => {
     if (state.status !== 'running') return;
     syncNow();
     const id = setInterval(syncNow, TICK_MS_RUNNING);
@@ -94,7 +110,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (state.status === 'complete') {
-      if (!completionNotifiedRef.current) {
+      if (shouldNotifyRestTimerCompletion(state.status, AppState.currentState, completionNotifiedRef.current)) {
         completionNotifiedRef.current = true;
         try {
           Vibration.vibrate(120);
