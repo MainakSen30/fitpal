@@ -444,16 +444,19 @@ describe('createRestTimerStorage', () => {
     const readPromise = reader.read('user-1');
     await flushMicrotasks();
 
-    expect(
-      (
-        await writer.write(
-          baseSnapshot({ revision: 2, timer: { status: 'running', durationMs: 90_000, deadline: 123 } }),
-        )
-      ).kind,
-    ).toBe('ok');
+    const writePromise = writer.write(
+      baseSnapshot({ revision: 2, timer: { status: 'running', durationMs: 90_000, deadline: 123 } }),
+    );
+    let writeSettled = false;
+    void writePromise.then(() => {
+      writeSettled = true;
+    });
+    await flushMicrotasks();
+    expect(writeSettled).toBe(false);
 
     gate.resolve();
-    const readResult = await readPromise;
+    const [readResult, writeResult] = await Promise.all([readPromise, writePromise]);
+    expect(writeResult.kind).toBe('ok');
     expect(readResult.kind === 'ok' || readResult.kind === 'invalid').toBe(true);
     if (readResult.kind === 'ok') expect(readResult.snapshot.revision).toBe(2);
 
@@ -484,9 +487,16 @@ describe('createRestTimerStorage', () => {
     const writer = createRestTimerStorage({ secureStore: store });
     const readPromise = reader.read('user-1');
     await flushMicrotasks();
-    await writer.write(baseSnapshot({ revision: 3 }));
+    const writePromise = writer.write(baseSnapshot({ revision: 3 }));
+    let writeSettled = false;
+    void writePromise.then(() => {
+      writeSettled = true;
+    });
+    await flushMicrotasks();
+    expect(writeSettled).toBe(false);
     gate.resolve();
-    await readPromise;
+    const [, writeResult] = await Promise.all([readPromise, writePromise]);
+    expect(writeResult.kind).toBe('ok');
     const finalRead = await writer.read('user-1');
     expect(finalRead.kind).toBe('ok');
     if (finalRead.kind === 'ok') expect(finalRead.snapshot.revision).toBe(3);
@@ -517,12 +527,107 @@ describe('createRestTimerStorage', () => {
     const writer = createRestTimerStorage({ secureStore: store });
     const readPromise = reader.read('user-1');
     await flushMicrotasks();
-    await writer.write(baseSnapshot({ revision: 4 }));
+    const writePromise = writer.write(baseSnapshot({ revision: 4 }));
+    let writeSettled = false;
+    void writePromise.then(() => {
+      writeSettled = true;
+    });
+    await flushMicrotasks();
+    expect(writeSettled).toBe(false);
     gate.resolve();
-    await readPromise;
+    const [, writeResult] = await Promise.all([readPromise, writePromise]);
+    expect(writeResult.kind).toBe('ok');
     const finalRead = await writer.read('user-1');
     expect(finalRead.kind).toBe('ok');
     if (finalRead.kind === 'ok') expect(finalRead.snapshot.revision).toBe(4);
+  });
+
+  it('does not delete a raw value changed to a newer valid snapshot before cleanup', async () => {
+    const store = createInMemoryRestTimerStorage();
+    const key = restTimerStorageKey('user-1');
+    const initialRaw = '{bad json';
+    const newerRaw = serializeRestTimerSnapshot(baseSnapshot({ revision: 2 }));
+    store.values.set(key, initialRaw);
+    let reads = 0;
+    const changingStore: RestTimerStorageLike = {
+      async getItemAsync(readKey) {
+        reads += 1;
+        if (reads === 2) await store.setItemAsync(key, newerRaw);
+        return store.getItemAsync(readKey);
+      },
+      async setItemAsync(valueKey, value) {
+        return store.setItemAsync(valueKey, value);
+      },
+      async deleteItemAsync(valueKey) {
+        return store.deleteItemAsync(valueKey);
+      },
+    };
+    const storage = createRestTimerStorage({ secureStore: changingStore });
+
+    const result = await storage.read('user-1');
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') expect(result.snapshot.revision).toBe(2);
+    expect(store.values.get(key)).toBe(newerRaw);
+  });
+
+  it('does not delete a raw value changed to another invalid snapshot before cleanup', async () => {
+    const store = createInMemoryRestTimerStorage();
+    const key = restTimerStorageKey('user-1');
+    const initialRaw = '{bad json';
+    const newerRaw = '{still bad json';
+    store.values.set(key, initialRaw);
+    let reads = 0;
+    const changingStore: RestTimerStorageLike = {
+      async getItemAsync(readKey) {
+        reads += 1;
+        if (reads === 2) await store.setItemAsync(key, newerRaw);
+        return store.getItemAsync(readKey);
+      },
+      async setItemAsync(valueKey, value) {
+        return store.setItemAsync(valueKey, value);
+      },
+      async deleteItemAsync(valueKey) {
+        return store.deleteItemAsync(valueKey);
+      },
+    };
+    const storage = createRestTimerStorage({ secureStore: changingStore });
+
+    const result = await storage.read('user-1');
+    expect(result.kind).toBe('invalid');
+    if (result.kind === 'invalid') expect(result.reason).toBe('corrupted');
+    expect(store.values.get(key)).toBe(newerRaw);
+  });
+
+  it('failed invalid-snapshot cleanup does not poison later queue operations', async () => {
+    const store = createInMemoryRestTimerStorage();
+    store.values.set(restTimerStorageKey('user-1'), '{bad json');
+    let failDelete = true;
+    const flakyStore: RestTimerStorageLike = {
+      async getItemAsync(key) {
+        return store.getItemAsync(key);
+      },
+      async setItemAsync(key, value) {
+        return store.setItemAsync(key, value);
+      },
+      async deleteItemAsync(key) {
+        if (failDelete) {
+          failDelete = false;
+          throw new Error('delete fail');
+        }
+        return store.deleteItemAsync(key);
+      },
+    };
+    const storage = createRestTimerStorage({ secureStore: flakyStore });
+
+    const failed = await storage.read('user-1');
+    expect(failed.kind).toBe('storage-error');
+    if (failed.kind === 'storage-error') expect(failed.operation).toBe('delete');
+
+    const recovered = await storage.write(baseSnapshot({ revision: 1 }));
+    expect(recovered.kind).toBe('ok');
+    const after = await storage.read('user-1');
+    expect(after.kind).toBe('ok');
+    if (after.kind === 'ok') expect(after.snapshot.revision).toBe(1);
   });
 
   it('failed queued write does not block later write in same queue and requires new revision', async () => {

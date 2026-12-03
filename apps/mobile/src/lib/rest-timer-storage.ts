@@ -369,6 +369,27 @@ function createQueueState(): QueueState {
   };
 }
 
+/**
+ * Serializes operations on the same storage key across every controller in this
+ * JS runtime. SecureStore has no compare-and-set primitive, so external writers
+ * or other processes remain outside this guarantee.
+ */
+const processKeyTails = new Map<string, Promise<void>>();
+
+function withProcessKeyLock<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const previous = processKeyTails.get(key) ?? Promise.resolve();
+  const result = previous.then(operation, operation);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  processKeyTails.set(key, tail);
+  void tail.then(() => {
+    if (processKeyTails.get(key) === tail) processKeyTails.delete(key);
+  });
+  return result;
+}
+
 export type RestTimerStorageController = RestTimerStorage & {
   /**
    * Test/debug helper: in-memory highest revision known to this controller
@@ -398,9 +419,10 @@ export function getDefaultRestTimerSecureStore(): RestTimerStorageLike {
  * - The controller seeds its revision guard from persisted SecureStore state on
  *   the first queued mutating operation in a fresh controller instance.
  * - Mutating operations are serialized per user within a controller instance.
- * - SecureStore has no compare-and-set primitive; this controller cannot claim
- *   cross-process or cross-controller atomicity. Production should use a single
- *   shared controller instance for all rest-timer persistence.
+ * - SecureStore has no compare-and-set primitive. Operations through this module
+ *   are also serialized per storage key across controllers in the same JS runtime,
+ *   but external processes/writers remain outside that guarantee. Production
+ *   should still use a single shared controller instance.
  * - A failed write/delete does not poison the queue. `latestKnownRevision` may
  *   advance for ordering, so callers should mint a new revision when retrying
  *   after a storage error.
@@ -421,7 +443,9 @@ export function createRestTimerStorage(
 
   function enqueue<T>(userId: string, operation: () => Promise<T>): Promise<T> {
     const queue = queueFor(userId);
-    const result = queue.tail.then(operation, operation);
+    const key = restTimerStorageKey(userId);
+    const run = () => withProcessKeyLock(key, operation);
+    const result = queue.tail.then(run, run);
     queue.tail = result.then(() => undefined, () => undefined);
     return result;
   }
@@ -507,9 +531,9 @@ export function createRestTimerStorage(
       if (parsed.kind === 'storage-error') return parsed;
 
       // Invalid snapshot cleanup: compare-before-delete, serialized in the same
-      // per-user queue as mutations. This prevents same-controller races. SecureStore
-      // has no CAS primitive, so cross-controller/external writes between compare and
-      // delete cannot be fully ruled out; production must use a shared controller.
+      // per-user queue and process key lock as mutations. This prevents races
+      // between controllers in this runtime. SecureStore has no CAS primitive, so
+      // external-process writes between compare and delete cannot be ruled out.
       if (
         parsed.reason === 'corrupted' ||
         parsed.reason === 'invalid-shape' ||
