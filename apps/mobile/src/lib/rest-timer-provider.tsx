@@ -14,6 +14,13 @@ import {
   shouldSyncRestTimerOnAppState,
 } from './rest-timer-lifecycle';
 import {
+  loadRestTimerHydration,
+  type RestTimerHydrationError,
+  type RestTimerHydrationStatus,
+} from './rest-timer-hydration';
+import { useSessionSnapshot } from './session';
+import { createRestTimerStorage, type RestTimerStorage } from './rest-timer-storage';
+import {
   REST_TIMER_DEFAULT_SECONDS,
   adjustRestTimerDuration,
   createRestTimerState,
@@ -37,6 +44,10 @@ export type RestTimerController = {
   remainingMs: number;
   remainingSeconds: number;
   configuredDurationSeconds: number;
+  isHydrated: boolean;
+  hydrationStatus: RestTimerHydrationStatus;
+  hydrationError: RestTimerHydrationError | null;
+  retryHydration: () => void;
   start: (seconds?: number, context?: RestTimerContext) => void;
   pause: () => void;
   resume: () => void;
@@ -49,17 +60,24 @@ const RestTimerContextValue = createContext<RestTimerController | null>(null);
 
 const TICK_MS_RUNNING = 250;
 
-function configuredSecondsFromState(state: RestTimerState, fallback: number): number {
-  if (state.status === 'idle') return fallback;
-  return Math.max(1, Math.round(state.durationMs / 1000));
-}
+/**
+ * Phase 5.2A: one storage controller for every production provider operation.
+ * Phase 5.2B must reuse this same instance for transition writes.
+ */
+export const restTimerStorage = createRestTimerStorage();
+
+type RestTimerHydrationState =
+  | { status: 'loading'; userId: string | null }
+  | { status: 'ready'; userId: string }
+  | { status: 'error'; userId: string; error: RestTimerHydrationError };
 
 export function resolveConfiguredDurationSeconds(
-  state: RestTimerState,
+  _state: RestTimerState,
   configuredDurationSeconds: number,
 ): number {
-  return configuredSecondsFromState(state, configuredDurationSeconds);
+  return configuredDurationSeconds;
 }
+
 
 export function shouldShowRestTimerPill(status: RestTimerStatus): boolean {
   return status === 'running' || status === 'paused' || status === 'complete';
@@ -72,15 +90,92 @@ export function restTimerProgress(state: RestTimerState, remainingMs: number): n
   return Math.min(1, Math.max(0, elapsed / state.durationMs));
 }
 
-export function RestTimerProvider({ children }: { children: React.ReactNode }) {
+export function RestTimerProvider({
+  children,
+  storage = restTimerStorage,
+}: {
+  children: React.ReactNode;
+  storage?: RestTimerStorage;
+}) {
+  const sessionState = useSessionSnapshot();
+  const authenticatedUserId =
+    sessionState.status === 'authenticated' && sessionState.user?.id
+      ? sessionState.user.id
+      : null;
   const [state, setState] = useState<RestTimerState>(() => createRestTimerState());
   const [configuredDurationSeconds, setConfiguredDurationSeconds] = useState(
     REST_TIMER_DEFAULT_SECONDS,
   );
   const [appIsActive, setAppIsActive] = useState(() => AppState.currentState === 'active');
+  const [hydration, setHydration] = useState<RestTimerHydrationState>({
+    status: 'loading',
+    userId: null,
+  });
+  const hydrationRunRef = useRef(0);
+  /**
+   * Phase 5.2B handoff: the last durable revision observed for the hydrated
+   * user. This phase only retains it; transitions must allocate revision + 1.
+   */
+  const persistedRevisionRef = useRef<{ userId: string; revision: number | null } | null>(null);
   const completionNotifiedRef = useRef(false);
+  const feedbackDeliveryBlockedRef = useRef(false);
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  const runHydration = useCallback(
+    (userId: string) => {
+      const run = ++hydrationRunRef.current;
+      setHydration({ status: 'loading', userId });
+      void loadRestTimerHydration({
+        storage,
+        userId,
+        now: () => Date.now(),
+        isCurrent: () => run === hydrationRunRef.current,
+      }).then((outcome) => {
+        if (!outcome || run !== hydrationRunRef.current) return;
+        if (outcome.kind === 'error') {
+          setState(createRestTimerState());
+          setConfiguredDurationSeconds(REST_TIMER_DEFAULT_SECONDS);
+          persistedRevisionRef.current = { userId, revision: null };
+          completionNotifiedRef.current = false;
+          feedbackDeliveryBlockedRef.current = false;
+          setHydration({ status: 'error', userId, error: outcome.reason });
+          return;
+        }
+        setState(outcome.state);
+        setConfiguredDurationSeconds(outcome.configuredDurationSeconds);
+        persistedRevisionRef.current = { userId, revision: outcome.revision };
+        completionNotifiedRef.current = false;
+        feedbackDeliveryBlockedRef.current = outcome.feedbackDeliveryBlocked;
+        setHydration({ status: 'ready', userId });
+      });
+    },
+    [storage],
+  );
+
+  useEffect(() => {
+    hydrationRunRef.current += 1;
+    setState(createRestTimerState());
+    setConfiguredDurationSeconds(REST_TIMER_DEFAULT_SECONDS);
+    persistedRevisionRef.current = null;
+    completionNotifiedRef.current = false;
+    feedbackDeliveryBlockedRef.current = false;
+    if (!authenticatedUserId) {
+      // No user-scoped key may be read. Stay safely unhydrated until a real ID
+      // exists; never fall back to a global or another user's timer key.
+      setHydration({ status: 'loading', userId: null });
+      return;
+    }
+    runHydration(authenticatedUserId);
+    return () => {
+      hydrationRunRef.current += 1;
+    };
+  }, [authenticatedUserId, runHydration]);
+
+  const retryHydration = useCallback(() => {
+    if (!authenticatedUserId) return;
+    runHydration(authenticatedUserId);
+  }, [authenticatedUserId, runHydration]);
 
   const syncNow = useCallback(() => {
     const now = Date.now();
@@ -113,6 +208,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (state.status === 'complete') {
+      if (feedbackDeliveryBlockedRef.current) return;
       if (shouldNotifyRestTimerCompletion(state.status, appIsActive ? 'active' : 'background', completionNotifiedRef.current)) {
         completionNotifiedRef.current = true;
         try {
@@ -130,6 +226,7 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
     const duration = seconds ?? configuredDurationSeconds;
     setConfiguredDurationSeconds(duration);
     completionNotifiedRef.current = false;
+    feedbackDeliveryBlockedRef.current = false;
     setState(startRestTimer(duration, Date.now(), context));
   }, [configuredDurationSeconds]);
 
@@ -189,6 +286,15 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
   // by depending on state (which updates on tick). The memo is keyed on state so it updates each tick.
   const remainingSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
 
+  // A different user is never considered hydrated, even before the reset effect runs.
+  const hydrationStatus: RestTimerHydrationStatus =
+    hydration.userId === authenticatedUserId ? hydration.status : 'loading';
+  const isHydrated = hydrationStatus === 'ready';
+  const hydrationError =
+    hydration.status === 'error' && hydration.userId === authenticatedUserId
+      ? hydration.error
+      : null;
+
   const value = useMemo<RestTimerController>(
     () => ({
       state,
@@ -196,6 +302,10 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
       remainingMs,
       remainingSeconds,
       configuredDurationSeconds: resolveConfiguredDurationSeconds(state, configuredDurationSeconds),
+      isHydrated,
+      hydrationStatus,
+      hydrationError,
+      retryHydration,
       start,
       pause,
       resume,
@@ -203,7 +313,22 @@ export function RestTimerProvider({ children }: { children: React.ReactNode }) {
       reset,
       adjustDuration,
     }),
-    [state, remainingMs, remainingSeconds, configuredDurationSeconds, start, pause, resume, skip, reset, adjustDuration],
+    [
+      state,
+      remainingMs,
+      remainingSeconds,
+      configuredDurationSeconds,
+      isHydrated,
+      hydrationStatus,
+      hydrationError,
+      retryHydration,
+      start,
+      pause,
+      resume,
+      skip,
+      reset,
+      adjustDuration,
+    ],
   );
 
   return <RestTimerContextValue.Provider value={value}>{children}</RestTimerContextValue.Provider>;

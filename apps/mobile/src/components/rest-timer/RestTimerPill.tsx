@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { useRouter, usePathname } from 'expo-router';
 import { Pause, Timer } from 'lucide-react-native';
 import { formatRestTimerRemaining, shouldShowRestTimerPill, useRestTimerOptional } from '../../lib/rest-timer-provider';
+import { getRestTimerHydrationUi } from '../../lib/rest-timer-ui';
 import { brand, radii, spacing } from '../../theme/tokens';
 
 export function RestTimerPill() {
@@ -10,7 +11,9 @@ export function RestTimerPill() {
   const router = useRouter();
   const pathname = usePathname();
 
-  if (!timer || !shouldShowRestTimerPill(timer.status)) return null;
+  if (!timer) return null;
+  if (!getRestTimerHydrationUi(timer.hydrationStatus).pillVisible) return null;
+  if (!shouldShowRestTimerPill(timer.status)) return null;
 
   const isWorkout = pathname === '/workout' || pathname === '/(tabs)/workout';
   const remaining = timer.status === 'complete' ? 'Done' : formatRestTimerRemaining(timer.remainingMs);

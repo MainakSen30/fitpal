@@ -5,6 +5,21 @@ import {
   type RestTimerState,
   type RestTimerStatus,
 } from './rest-timer';
+import type { RestTimerHydrationStatus } from './rest-timer-hydration';
+
+export type RestTimerHydrationUi = {
+  pillVisible: boolean;
+  cardReady: boolean;
+  showRetry: boolean;
+};
+
+export function getRestTimerHydrationUi(status: RestTimerHydrationStatus): RestTimerHydrationUi {
+  return {
+    pillVisible: status === 'ready',
+    cardReady: status === 'ready',
+    showRetry: status === 'error',
+  };
+}
 
 
 export function shouldShowRestTimerPill(status: RestTimerStatus): boolean {

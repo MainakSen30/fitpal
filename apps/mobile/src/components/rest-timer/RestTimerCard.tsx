@@ -13,6 +13,7 @@ import {
   restTimerProgress,
   useRestTimer,
 } from '../../lib/rest-timer-provider';
+import { getRestTimerHydrationUi } from '../../lib/rest-timer-ui';
 import { brand, radii, spacing } from '../../theme/tokens';
 import { DashboardActionButton, DashboardCard } from '../dashboard/DashboardUI';
 
@@ -56,6 +57,39 @@ function ControlButton({
 
 export function RestTimerCard() {
   const timer = useRestTimer();
+  const hydrationUi = getRestTimerHydrationUi(timer.hydrationStatus);
+
+  if (!hydrationUi.cardReady) {
+    return (
+      <DashboardCard style={styles.card}>
+        <View style={styles.header}>
+          <View style={styles.headerText}>
+            <Text style={styles.eyebrow}>REST TIMER</Text>
+            <Text style={styles.title}>
+              {hydrationUi.showRetry ? 'Rest timer unavailable' : 'Loading rest timer'}
+            </Text>
+          </View>
+          <View style={[styles.badge, styles.badgeLoading]}>
+            <Text style={styles.badgeText}>{hydrationUi.showRetry ? 'ERROR' : 'SYNC'}</Text>
+          </View>
+        </View>
+
+        <View style={styles.timerBlock}>
+          <Text style={[styles.time, styles.timeLoading]}>--:--</Text>
+          <Text style={styles.subtitle}>
+            {hydrationUi.showRetry
+              ? 'Saved rest timer could not be loaded. Nothing was changed.'
+              : 'Restoring your saved rest timer.'}
+          </Text>
+        </View>
+
+        {hydrationUi.showRetry ? (
+          <DashboardActionButton title="Retry" onPress={timer.retryHydration} />
+        ) : null}
+      </DashboardCard>
+    );
+  }
+
   const { state, status } = timer;
   const remainingMs = timer.remainingMs;
   const configuredSeconds = timer.configuredDurationSeconds;
@@ -240,6 +274,9 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(247,240,228,0.5)',
     backgroundColor: 'rgba(247,240,228,0.12)',
   },
+  badgeLoading: {
+    opacity: 0.55,
+  },
   badgeText: {
     color: brand.cream200,
     fontSize: 10,
@@ -259,6 +296,9 @@ const styles = StyleSheet.create({
   },
   timeComplete: {
     color: brand.cream200,
+  },
+  timeLoading: {
+    opacity: 0.45,
   },
   subtitle: {
     color: brand.cream400,
