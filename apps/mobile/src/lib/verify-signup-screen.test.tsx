@@ -217,7 +217,7 @@ describe('verification service integration', () => {
       body: { userId: ACCEPTED.userId, channel: ACCEPTED.channel, code: '123456' },
     });
     expect(result).toEqual({ kind: 'verified' });
-    expect(storage.saveSessionToken).toHaveBeenCalledWith('session-token');
+    expect(storage.saveSessionToken).toHaveBeenCalledWith('session-token', undefined);
     expect(storage.clearPending).toHaveBeenCalledTimes(1);
   });
 

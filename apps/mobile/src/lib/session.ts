@@ -100,6 +100,10 @@ export function createSessionController(options: {
   let revision = 0;
   let pendingRestore: Promise<void> | null = null;
   let pendingInvalidation: Promise<boolean> | null = null;
+  /** In-flight identity bootstrap for the current token/generation (single-flight). */
+  let pendingIdentity: Promise<void> | null = null;
+  let pendingIdentityToken: string | null = null;
+  let pendingIdentityRevision: number | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: SessionSnapshot): void {
@@ -120,11 +124,79 @@ export function createSessionController(options: {
     return token;
   }
 
+  function clearPendingIdentityIfMatches(t: string | null, rev: number | null): void {
+    if (pendingIdentityToken === t && pendingIdentityRevision === rev) {
+      pendingIdentity = null;
+      pendingIdentityToken = null;
+      pendingIdentityRevision = null;
+    }
+  }
+
+  async function runIdentityBootstrap(expectedToken: string, expectedRevision: number): Promise<void> {
+    let result: SessionValidation;
+    try {
+      result = await options.validate(expectedToken);
+    } catch {
+      result = { kind: 'server' };
+    }
+
+    if (expectedRevision !== revision || token !== expectedToken) return;
+
+    if (result.kind === 'authenticated') {
+      publish(authenticated(result.user));
+      return;
+    }
+    if (result.kind === 'unauthorized' || result.kind === 'no-session') {
+      await invalidate(expectedToken);
+      return;
+    }
+    if (result.kind === 'network') {
+      // Preserve authenticated-but-unresolved identity; allow retry().
+      publish(failed('network'));
+      return;
+    }
+    if (result.kind === 'server') {
+      publish(failed('server'));
+      return;
+    }
+  }
+
+  function startIdentityBootstrap(expectedToken: string, expectedRevision: number): Promise<void> {
+    if (pendingIdentity && pendingIdentityToken === expectedToken && pendingIdentityRevision === expectedRevision) {
+      return pendingIdentity;
+    }
+    if (pendingIdentity) {
+      // Different generation/token in-flight; do not share it.
+      // Fall through to create a new one only if current matches.
+    }
+    pendingIdentityToken = expectedToken;
+    pendingIdentityRevision = expectedRevision;
+    const task = (async () => {
+      try {
+        await runIdentityBootstrap(expectedToken, expectedRevision);
+      } finally {
+        clearPendingIdentityIfMatches(expectedToken, expectedRevision);
+      }
+    })();
+    pendingIdentity = task;
+    return task;
+  }
+
+  function bootstrapIdentity(): Promise<void> {
+    const t = token;
+    if (!t) return Promise.resolve();
+    if (snapshot.status !== 'authenticated' || snapshot.user) return Promise.resolve();
+    return startIdentityBootstrap(t, revision);
+  }
+
   function establish(nextToken: string, user: SessionUser | null = null): boolean {
     if (typeof nextToken !== 'string' || nextToken.length === 0) return false;
     revision += 1;
     token = nextToken;
     publish(authenticated(user));
+    if (!user) {
+      void startIdentityBootstrap(nextToken, revision);
+    }
     return true;
   }
 
@@ -132,6 +204,9 @@ export function createSessionController(options: {
   function logoutCompleted(): void {
     revision += 1;
     token = null;
+    pendingIdentity = null;
+    pendingIdentityToken = null;
+    pendingIdentityRevision = null;
     publish(UNAUTHENTICATED);
   }
 
@@ -143,6 +218,9 @@ export function createSessionController(options: {
 
     const expectedRevision = ++revision;
     token = null;
+    pendingIdentity = null;
+    pendingIdentityToken = null;
+    pendingIdentityRevision = null;
 
     const task = (async () => {
       let deleted = false;
@@ -194,6 +272,9 @@ export function createSessionController(options: {
       if (expectedRevision !== revision) return;
       if (!stored) {
         token = null;
+        pendingIdentity = null;
+        pendingIdentityToken = null;
+        pendingIdentityRevision = null;
         publish(UNAUTHENTICATED);
         return;
       }
@@ -235,6 +316,14 @@ export function createSessionController(options: {
     if (snapshot.status === 'error' && snapshot.errorReason === 'cleanup') {
       return invalidate();
     }
+    if (
+      snapshot.status === 'authenticated'
+      && !snapshot.user
+      && token
+    ) {
+      await bootstrapIdentity();
+      return true;
+    }
     await restore();
     return true;
   }
@@ -249,6 +338,7 @@ export function createSessionController(options: {
     invalidateToken,
     restore,
     retry,
+    bootstrapIdentity,
   };
 }
 

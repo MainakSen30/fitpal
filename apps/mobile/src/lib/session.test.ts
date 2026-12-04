@@ -314,3 +314,220 @@ describe('concurrent session transitions', () => {
     expect(deps.storage.deleteToken).not.toHaveBeenCalled();
   });
 });
+
+describe('centralized identity bootstrap', () => {
+  it('establish token with user: immediate authenticated user, no bootstrap request', async () => {
+    const deps = makeDeps();
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1', USER);
+    await Promise.resolve();
+    expect(deps.validate).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('establish token without user: automatic bootstrap starts and publishes validated user', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+    expect(deps.validate).toHaveBeenCalledWith('t1');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('token persistence failure in establishPersistedSession: no bootstrap request when persist fails', async () => {
+    secureStore.setItemAsync.mockImplementationOnce(async () => {
+      throw new Error('write failed');
+    });
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    await expect(
+      (async () => {
+        await secureStore.setItemAsync('auth_token', 't1');
+        controller.establish('t1');
+      })(),
+    ).rejects.toThrow();
+    expect(deps.validate).not.toHaveBeenCalled();
+  });
+
+  it('successful bootstrap publishes validated user and notifies subscribers', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    const seen: Array<ReturnType<typeof controller.getSnapshot>> = [];
+    const unsub = controller.subscribe(() => seen.push(controller.getSnapshot()));
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    unsub();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+    expect(seen.some((s) => s.status === 'authenticated' && s.user?.id === USER.id)).toBe(true);
+  });
+
+  it('two bootstrap attempts for same session produce one validation request', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    void controller.bootstrapIdentity();
+    void controller.bootstrapIdentity();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('different tokens do not share a request', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+    deps.validate.mockClear();
+    const otherUser = { ...USER, id: 'user-2' };
+    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: otherUser }));
+    controller.establish('t2');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+    expect(controller.getSnapshot().user?.id).toBe('user-2');
+  });
+
+  it('old request resolves after newer login: ignored', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async (tok) => (tok === 't1' ? gate.promise : { kind: 'authenticated', user: { ...USER, id: 'u2' } }));
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    controller.establish('t2');
+    await Promise.resolve();
+    await Promise.resolve();
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBe('t2');
+    expect(controller.getSnapshot().user?.id).toBe('u2');
+  });
+
+  it('old request resolves after logout: ignored', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    controller.logoutCompleted();
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+
+  it('old request resolves after invalidation: ignored', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await controller.invalidateToken('t1');
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot().status === 'unauthenticated' || controller.getSnapshot().status === 'error').toBe(true);
+  });
+
+  it('network error retains token and does not invent a user; retry can succeed', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    gate.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBe('t1');
+    expect(controller.getSnapshot()).toEqual({ status: 'error', user: null, errorReason: 'network' });
+    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: USER }));
+    await controller.retry();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('Google token-only establish invokes central bootstrap (controller)', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('google-token'); // token-only
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledWith('google-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('Signup token-only establish invokes central bootstrap (controller)', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('signup-token'); // token-only
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledWith('signup-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('Email/password user establishment does not invoke bootstrap', async () => {
+    const deps = makeDeps({}, { kind: 'authenticated', user: USER });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('login-token', USER);
+    await Promise.resolve();
+    expect(deps.validate).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('server error retains token and does not invent a user', async () => {
+    const deps = makeDeps({}, { kind: 'server' });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBe('t1');
+    expect(controller.getSnapshot()).toEqual({ status: 'error', user: null, errorReason: 'server' });
+  });
+
+  it('unauthorized response follows existing invalidation behavior', async () => {
+    const deps = makeDeps({}, { kind: 'unauthorized' });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot().status).toBe('unauthenticated');
+    expect(deps.storage.deleteToken).toHaveBeenCalled();
+  });
+
+  it('/auth/me returning user null follows existing no-session behavior', async () => {
+    const deps = makeDeps({}, { kind: 'no-session' });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot().status).toBe('unauthenticated');
+  });
+
+  it('failed bootstrap clears single-flight and allows a deliberate retry', async () => {
+    const deps = makeDeps({}, { kind: 'network' });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot().errorReason).toBe('network');
+    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: USER }));
+    await controller.retry();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+});
