@@ -442,20 +442,23 @@ describe('centralized identity bootstrap', () => {
     expect(controller.getSnapshot().status === 'unauthenticated' || controller.getSnapshot().status === 'error').toBe(true);
   });
 
-  it('network error retains token and does not invent a user; retry can succeed', async () => {
-    const gate = deferred<SessionValidation>();
+  it('network error retains token and keeps authenticated unresolved state; retry can succeed', async () => {
+    let calls = 0;
     const deps = makeDeps();
-    deps.validate.mockImplementation(async () => gate.promise);
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return { kind: 'network' };
+      return { kind: 'authenticated', user: USER };
+    });
     const controller = sessionModule.createSessionController(deps);
     controller.establish('t1');
     await Promise.resolve();
-    gate.resolve({ kind: 'network' });
-    await Promise.resolve();
     await Promise.resolve();
     expect(controller.currentToken()).toBe('t1');
-    expect(controller.getSnapshot()).toEqual({ status: 'error', user: null, errorReason: 'network' });
-    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: USER }));
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null, errorReason: 'network' });
     await controller.retry();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
   });
 
@@ -488,14 +491,14 @@ describe('centralized identity bootstrap', () => {
     expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
   });
 
-  it('server error retains token and does not invent a user', async () => {
+  it('server error retains token and keeps authenticated unresolved state', async () => {
     const deps = makeDeps({}, { kind: 'server' });
     const controller = sessionModule.createSessionController(deps);
     controller.establish('t1');
     await Promise.resolve();
     await Promise.resolve();
     expect(controller.currentToken()).toBe('t1');
-    expect(controller.getSnapshot()).toEqual({ status: 'error', user: null, errorReason: 'server' });
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null, errorReason: 'server' });
   });
 
   it('unauthorized response follows existing invalidation behavior', async () => {
@@ -520,14 +523,473 @@ describe('centralized identity bootstrap', () => {
   });
 
   it('failed bootstrap clears single-flight and allows a deliberate retry', async () => {
-    const deps = makeDeps({}, { kind: 'network' });
+    let calls = 0;
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return { kind: 'network' };
+      return { kind: 'authenticated', user: USER };
+    });
     const controller = sessionModule.createSessionController(deps);
     controller.establish('t1');
     await Promise.resolve();
     await Promise.resolve();
     expect(controller.getSnapshot().errorReason).toBe('network');
-    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: USER }));
     await controller.retry();
+    await Promise.resolve();
+    await Promise.resolve();
     expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+});
+
+describe('restore and bootstrap request coordination', () => {
+  it('Scenario A: restore begins validation, then token-only establish starts a new generation without reusing stale restore', async () => {
+    const restoreGate = deferred<SessionValidation>();
+    const bootstrapGate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 't1') });
+    let call = 0;
+    deps.validate.mockImplementation(async () => {
+      call += 1;
+      return call === 1 ? restoreGate.promise : bootstrapGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    const restoration = controller.restore();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    // Different session generations never share a validation promise even for identical tokens.
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+
+    restoreGate.resolve({ kind: 'unauthorized' });
+    await restoration;
+    expect(deps.storage.deleteToken).not.toHaveBeenCalled();
+    expect(controller.currentToken()).toBe('t1');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+
+    const freshUser = { ...USER, id: 'fresh-user' };
+    bootstrapGate.resolve({ kind: 'authenticated', user: freshUser });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: freshUser });
+  });
+
+  it('Scenario B: token-only establish begins bootstrap, then restore runs as a new generation and ignores stale bootstrap', async () => {
+    const bootstrapGate = deferred<SessionValidation>();
+    const restoreGate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 't1') });
+    let call = 0;
+    deps.validate.mockImplementation(async () => {
+      call += 1;
+      return call === 1 ? bootstrapGate.promise : restoreGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+
+    const restoration = controller.restore();
+    expect(controller.getSnapshot()).toEqual({ status: 'loading', user: null });
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    bootstrapGate.resolve({ kind: 'unauthorized' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.storage.deleteToken).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toEqual({ status: 'loading', user: null });
+
+    restoreGate.resolve({ kind: 'authenticated', user: USER });
+    await restoration;
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('Scenario C: overlapping restore and bootstrap for the same token across generations stay isolated', async () => {
+    const restoreGate = deferred<SessionValidation>();
+    const bootstrapGate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 'same-token') });
+    let call = 0;
+    deps.validate.mockImplementation(async () => {
+      call += 1;
+      return call === 1 ? restoreGate.promise : bootstrapGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    const restoration = controller.restore();
+    await Promise.resolve();
+    controller.establish('same-token');
+    await Promise.resolve();
+
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    restoreGate.resolve({ kind: 'authenticated', user: { id: 'stale-user' } });
+    await restoration;
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+
+    bootstrapGate.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'authenticated',
+      user: null,
+      errorReason: 'network',
+    });
+    expect(controller.currentToken()).toBe('same-token');
+  });
+
+  it('Scenario D: older restore completing after newer session establishment cannot publish or invalidate, and does not poison future restores', async () => {
+    const oldRestoreGate = deferred<SessionValidation>();
+    const newRestoreGate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 'old-token') });
+    let call = 0;
+    deps.validate.mockImplementation(async () => {
+      call += 1;
+      return call === 1 ? oldRestoreGate.promise : newRestoreGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    const firstRestore = controller.restore();
+    await Promise.resolve();
+
+    controller.establish('new-token', USER);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+
+    // A subsequent restore while the superseded restore is still pending must not reuse the dead promise.
+    deps.storage.readToken = mock(async () => 'new-token');
+    const secondRestore = controller.restore();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    oldRestoreGate.resolve({ kind: 'no-session' });
+    await firstRestore;
+    expect(deps.storage.deleteToken).not.toHaveBeenCalled();
+
+    const refreshedUser = { ...USER, name: 'Ada Updated' };
+    newRestoreGate.resolve({ kind: 'authenticated', user: refreshedUser });
+    await secondRestore;
+    expect(controller.currentToken()).toBe('new-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: refreshedUser });
+  });
+
+  it('Scenario E: older bootstrap completing after newer token-only session establishment cannot publish, fail, invalidate, or clear newer pending state', async () => {
+    const firstGate = deferred<SessionValidation>();
+    const secondGate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async (tok) => (tok === 't1' ? firstGate.promise : secondGate.promise));
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    controller.establish('t2');
+    await Promise.resolve();
+
+    firstGate.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.currentToken()).toBe('t2');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+
+    // Newer generation's single-flight promise must still be active and deduplicated.
+    void controller.bootstrapIdentity();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    const user2 = { ...USER, id: 'user-2' };
+    secondGate.resolve({ kind: 'authenticated', user: user2 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: user2 });
+  });
+
+  it('does not issue duplicate validation when bootstrapIdentity or retry is called while restore is active', async () => {
+    const restoreGate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 'stored-token') });
+    deps.validate.mockImplementation(async () => restoreGate.promise);
+    const controller = sessionModule.createSessionController(deps);
+
+    const r1 = controller.restore();
+    await Promise.resolve();
+    await controller.bootstrapIdentity();
+    const r2 = controller.retry();
+    await Promise.resolve();
+
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+
+    restoreGate.resolve({ kind: 'authenticated', user: USER });
+    await r1;
+    expect(await r2).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('does not reuse a stale pending invalidation from an earlier generation when restore invalidates', async () => {
+    const oldDeleteGate = deferred<void>();
+    const newDeleteGate = deferred<void>();
+    let deleteCount = 0;
+    const deps = makeDeps({
+      readToken: mock(async () => 'stored-token'),
+      deleteToken: mock(async () => {
+        deleteCount += 1;
+        return deleteCount === 1 ? oldDeleteGate.promise : newDeleteGate.promise;
+      }),
+    });
+    deps.validate.mockImplementation(async () => ({ kind: 'unauthorized' }));
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('old-token', USER);
+    const oldInvalidation = controller.invalidateToken('old-token');
+    const restoration = controller.restore();
+
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deleteCount).toBe(2);
+
+    oldDeleteGate.resolve();
+    expect(await oldInvalidation).toBe(false);
+
+    newDeleteGate.resolve();
+    await restoration;
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+    expect(controller.currentToken()).toBeNull();
+  });
+});
+
+describe('identity bootstrap retry behavior', () => {
+  it('retains token on network failure, clears error during explicit retry, and restores identity', async () => {
+    const firstGate = deferred<SessionValidation>();
+    const retryGate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    let calls = 0;
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      return calls === 1 ? firstGate.promise : retryGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    firstGate.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.currentToken()).toBe('t1');
+    expect(deps.storage.deleteToken).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'authenticated',
+      user: null,
+      errorReason: 'network',
+    });
+
+    const retryPromise = controller.retry();
+    // Error reason clears immediately while the retry is in flight.
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    retryGate.resolve({ kind: 'authenticated', user: USER });
+    expect(await retryPromise).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('retains token on server failure and restores identity on explicit retry', async () => {
+    const firstGate = deferred<SessionValidation>();
+    const retryGate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    let calls = 0;
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      return calls === 1 ? firstGate.promise : retryGate.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    firstGate.resolve({ kind: 'server' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.currentToken()).toBe('t1');
+    expect(deps.storage.deleteToken).not.toHaveBeenCalled();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'authenticated',
+      user: null,
+      errorReason: 'server',
+    });
+
+    const retryPromise = controller.retry();
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: null });
+
+    retryGate.resolve({ kind: 'authenticated', user: USER });
+    expect(await retryPromise).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('deduplicates repeated concurrent retry calls and clears pending state after failure', async () => {
+    const gate1 = deferred<SessionValidation>();
+    const gate2 = deferred<SessionValidation>();
+    const gate3 = deferred<SessionValidation>();
+    const deps = makeDeps();
+    let calls = 0;
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return gate1.promise;
+      if (calls === 2) return gate2.promise;
+      return gate3.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    gate1.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const r1 = controller.retry();
+    const r2 = controller.retry();
+    const r3 = controller.retry();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+
+    // Second failure transitions back to errorReason and releases single-flight lock.
+    gate2.resolve({ kind: 'server' });
+    expect(await r1).toBe(true);
+    expect(await r2).toBe(true);
+    expect(await r3).toBe(true);
+    expect(controller.getSnapshot()).toEqual({
+      status: 'authenticated',
+      user: null,
+      errorReason: 'server',
+    });
+
+    const r4 = controller.retry();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(3);
+    gate3.resolve({ kind: 'authenticated', user: USER });
+    expect(await r4).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('unauthorized or no-session on bootstrap retry uses existing invalidation and cleanup error retry semantics', async () => {
+    let deleteFails = true;
+    const deps = makeDeps({
+      deleteToken: mock(async () => {
+        if (deleteFails) throw new Error('SecureStore delete failed');
+      }),
+    });
+    let calls = 0;
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return { kind: 'network' };
+      return { kind: 'unauthorized' };
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'authenticated',
+      user: null,
+      errorReason: 'network',
+    });
+
+    await controller.retry();
+    expect(deps.storage.deleteToken).toHaveBeenCalledTimes(1);
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+
+    deleteFails = false;
+    expect(await controller.retry()).toBe(true);
+    expect(deps.storage.deleteToken).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+});
+
+describe('SessionGate view resolution and RestTimer hydration safety', () => {
+  it('keeps authenticated navigation accessible across pending bootstrap, transient errors, retry, and resolution while keeping RestTimer unhydrated until user id resolves', async () => {
+    const gate1 = deferred<SessionValidation>();
+    const gate2 = deferred<SessionValidation>();
+    const gate3 = deferred<SessionValidation>();
+    const deps = makeDeps();
+    let calls = 0;
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) return gate1.promise;
+      if (calls === 2) return gate2.promise;
+      return gate3.promise;
+    });
+    const controller = sessionModule.createSessionController(deps);
+
+    const restTimerAuthUserId = () => {
+      const s = controller.getSnapshot();
+      return s.status === 'authenticated' && s.user?.id ? s.user.id : null;
+    };
+
+    // Startup loading blocks app content.
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({ kind: 'loading' });
+    expect(restTimerAuthUserId()).toBeNull();
+
+    // Token-only establishment keeps app navigation accessible while bootstrap is pending.
+    controller.establish('t1');
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
+      kind: 'app',
+      identityRetryReason: null,
+    });
+    expect(restTimerAuthUserId()).toBeNull();
+
+    // Network failure surfaces non-blocking retry without logging out or blocking navigation.
+    await Promise.resolve();
+    gate1.resolve({ kind: 'network' });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
+      kind: 'app',
+      identityRetryReason: 'network',
+    });
+    expect(restTimerAuthUserId()).toBeNull();
+
+    // Explicit retry clears banner while pending and keeps navigation accessible; server failure surfaces retry.
+    const retry1 = controller.retry();
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
+      kind: 'app',
+      identityRetryReason: null,
+    });
+    gate2.resolve({ kind: 'server' });
+    await retry1;
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
+      kind: 'app',
+      identityRetryReason: 'server',
+    });
+    expect(restTimerAuthUserId()).toBeNull();
+
+    // Final retry resolves user identity; RestTimer hydration now receives authoritative user ID.
+    const retry2 = controller.retry();
+    gate3.resolve({ kind: 'authenticated', user: USER });
+    await retry2;
+    expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
+      kind: 'app',
+      identityRetryReason: null,
+    });
+    expect(restTimerAuthUserId()).toBe(USER.id);
+    // No extra bootstrap requests triggered automatically after error or resolution.
+    expect(deps.validate).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps startup restore errors on the blocking error gate', () => {
+    expect(
+      sessionModule.resolveSessionGateView({ status: 'error', user: null, errorReason: 'network' }),
+    ).toEqual({ kind: 'blocking-error', reason: 'network' });
+    expect(
+      sessionModule.resolveSessionGateView({ status: 'error', user: null, errorReason: 'storage-read' }),
+    ).toEqual({ kind: 'blocking-error', reason: 'storage-read' });
+    expect(
+      sessionModule.resolveSessionGateView({ status: 'unauthenticated', user: null }),
+    ).toEqual({ kind: 'app', identityRetryReason: null });
   });
 });

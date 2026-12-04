@@ -8,7 +8,7 @@ import { BrandLogo } from './ui/BrandLogo';
 import { GlassCard } from './ui/GlassCard';
 import { GradientText } from './ui/GradientText';
 import { PrimaryButton } from './ui/PrimaryButton';
-import { session, useSessionSnapshot, type SessionErrorReason } from '../lib/session';
+import { resolveSessionGateView, session, useSessionSnapshot, type SessionErrorReason } from '../lib/session';
 import { colors, glow, radii, spacing } from '../theme/tokens';
 
 const ERROR_COPY: Record<SessionErrorReason, { title: string; message: string }> = {
@@ -43,7 +43,9 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     if (state.status === 'unauthenticated') queryClient.clear();
   }, [state.status, queryClient]);
 
-  if (state.status === 'loading') {
+  const view = resolveSessionGateView(state);
+
+  if (view.kind === 'loading') {
     return (
       <View style={styles.splash}>
         <AppBackground />
@@ -54,9 +56,8 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (state.status === 'error') {
-    const reason = state.errorReason ?? 'server';
-    const copy = ERROR_COPY[reason];
+  if (view.kind === 'blocking-error') {
+    const copy = ERROR_COPY[view.reason];
     return (
       <SafeAreaView style={styles.safe}>
         <AppBackground />
@@ -76,10 +77,36 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  return <>{children}</>;
+  const retryCopy = view.identityRetryReason ? ERROR_COPY[view.identityRetryReason] : null;
+
+  return (
+    <View style={styles.root}>
+      {retryCopy ? (
+        <SafeAreaView edges={['top']} style={styles.bannerSafe}>
+          <GlassCard accent style={styles.bannerCard}>
+            <Text style={styles.bannerTitle}>{retryCopy.title}</Text>
+            <Text style={styles.bannerMessage}>{retryCopy.message}</Text>
+            <PrimaryButton
+              title="Try Again"
+              icon={<RotateCcw size={14} color="#ffffff" strokeWidth={2} />}
+              onPress={() => void session.retry()}
+              style={styles.bannerRetry}
+            />
+          </GlassCard>
+        </SafeAreaView>
+      ) : null}
+      <View style={styles.content}>{children}</View>
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+  content: {
+    flex: 1,
+  },
   splash: {
     flex: 1,
     alignItems: 'center',
@@ -114,6 +141,30 @@ const styles = StyleSheet.create({
   },
   retry: {
     marginTop: spacing.md,
+    borderRadius: radii.xl,
+  },
+  bannerSafe: {
+    backgroundColor: colors.bg,
+    paddingHorizontal: spacing.md,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xs,
+  },
+  bannerCard: {
+    padding: spacing.md,
+    gap: spacing.xs,
+  },
+  bannerTitle: {
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  bannerMessage: {
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  bannerRetry: {
+    marginTop: spacing.xs,
     borderRadius: radii.xl,
   },
 });
