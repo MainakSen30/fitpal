@@ -3,10 +3,10 @@ import { Alert } from 'react-native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import {
-  fetchNutritionPreferences,
-  fetchProfile,
+  nutritionQueryConfig,
+  profileDetailQueryConfig,
   profileErrorMessage,
-  profileKeys,
+  resolveAuthenticatedUserId,
 } from '../../lib/profile';
 import { profileLogoutService } from '../../lib/profileLogout';
 import { session, useSessionSnapshot } from '../../lib/session';
@@ -37,20 +37,17 @@ export function useProfileDraft<T, D>(source: T | undefined, toDraft: (value: T)
 
 export function useProfileAccount() {
   const state = useSessionSnapshot();
+  const userId = resolveAuthenticatedUserId(state);
   return {
-    userId: state.user?.id ?? 'anonymous',
-    authenticated: state.status === 'authenticated',
+    userId,
+    authenticated: userId !== null,
   };
 }
 
 export function useProfileQuery() {
-  const { userId, authenticated } = useProfileAccount();
-  const query = useQuery({
-    queryKey: profileKeys.detail(userId),
-    queryFn: fetchProfile,
-    enabled: authenticated,
-    staleTime: 30_000,
-  });
+  const state = useSessionSnapshot();
+  const { userId, queryOptions } = profileDetailQueryConfig(state);
+  const query = useQuery(queryOptions);
   return {
     ...query,
     userId,
@@ -59,13 +56,9 @@ export function useProfileQuery() {
 }
 
 export function useNutritionQuery() {
-  const { userId, authenticated } = useProfileAccount();
-  const query = useQuery({
-    queryKey: profileKeys.nutrition(userId),
-    queryFn: fetchNutritionPreferences,
-    enabled: authenticated,
-    staleTime: 30_000,
-  });
+  const state = useSessionSnapshot();
+  const { userId, queryOptions } = nutritionQueryConfig(state);
+  const query = useQuery(queryOptions);
   return {
     ...query,
     userId,

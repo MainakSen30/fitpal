@@ -1,6 +1,8 @@
 /// <reference types="bun-types" />
 import { beforeAll, describe, expect, it, mock } from 'bun:test';
-import type { ExerciseDraft, RoutineExercise } from './routines';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
+import type { Exercise, ExerciseDraft, RoutineDetail, RoutineExercise } from './routines';
+import type { SessionSnapshot } from './session';
 
 const secureStore = {
   getItemAsync: mock(async (_key: string) => null as string | null),
@@ -123,5 +125,150 @@ describe('routine error copy', () => {
     expect(routines.routineErrorMessage({ response: { status: 409 } })).toContain('already in this routine');
     expect(routines.routineErrorMessage({ response: { status: 500 }, message: 'db password' })).toContain('temporarily unavailable');
     expect(routines.routineErrorMessage(undefined)).toContain('Check your connection');
+  });
+});
+
+describe('routine-builder query identity gating', () => {
+  const sampleDetail: RoutineDetail = {
+    routine: {
+      id: 'r1',
+      name: 'Push Day',
+      createdAt: '2026-11-30T00:00:00.000Z',
+      updatedAt: '2026-11-30T00:00:00.000Z',
+    },
+    exercises: [existing()],
+  };
+  const sampleExercises: Exercise[] = [
+    { id: 'x1', name: 'Squat', normalizedName: 'squat', userId: 'user-a' },
+  ];
+
+  function makeClient() {
+    return new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 60_000 } },
+    });
+  }
+
+  function hasAnonymousKey(client: QueryClient) {
+    return client
+      .getQueryCache()
+      .getAll()
+      .some((q) => q.queryKey.includes('anonymous'));
+  }
+
+  it('keeps routine-builder detail and search queries disabled when user is null or unauthenticated', async () => {
+    const client = makeClient();
+    const fetchDetailSpy = mock(async () => sampleDetail);
+    const searchSpy = mock(async () => sampleExercises);
+
+    for (const snapshot of [
+      { status: 'authenticated', user: null },
+      { status: 'authenticated', user: { id: '' } },
+      { status: 'loading', user: null },
+      { status: 'unauthenticated', user: null },
+    ] satisfies SessionSnapshot[]) {
+      const detailCfg = routines.routineDetailQueryConfig(snapshot, 'r1', fetchDetailSpy);
+      const searchCfg = routines.routineSearchQueryConfig(snapshot, true, 'squat', searchSpy);
+
+      expect(detailCfg.userId).toBeNull();
+      expect(detailCfg.queryOptions.enabled).toBe(false);
+      expect(detailCfg.queryOptions.queryKey).not.toContain('anonymous');
+
+      expect(searchCfg.userId).toBeNull();
+      expect(searchCfg.queryOptions.enabled).toBe(false);
+      expect(searchCfg.queryOptions.queryKey).not.toContain('anonymous');
+
+      const dObs = new QueryObserver(client, detailCfg.queryOptions);
+      const sObs = new QueryObserver(client, searchCfg.queryOptions);
+      const unsubD = dObs.subscribe(() => {});
+      const unsubS = sObs.subscribe(() => {});
+      await Promise.resolve();
+      unsubD();
+      unsubS();
+    }
+
+    // Creating a new routine (no editingId) stays disabled even after identity resolves.
+    const newRoutineCfg = routines.routineDetailQueryConfig(
+      { status: 'authenticated', user: { id: 'user-a' } },
+      undefined,
+      fetchDetailSpy,
+    );
+    expect(newRoutineCfg.queryOptions.enabled).toBe(false);
+    expect(newRoutineCfg.queryOptions.queryKey).toEqual(['routines', 'user-a', 'detail', 'new']);
+
+    expect(fetchDetailSpy).not.toHaveBeenCalled();
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(hasAnonymousKey(client)).toBe(false);
+    client.clear();
+  });
+
+  it('enables routine-builder detail query once identity resolves and caches under the user id', async () => {
+    const client = makeClient();
+    const fetchDetailSpy = mock(async () => sampleDetail);
+
+    const unresolved: SessionSnapshot = { status: 'authenticated', user: null };
+    const resolved: SessionSnapshot = { status: 'authenticated', user: { id: 'user-a' } };
+
+    const observer = new QueryObserver(
+      client,
+      routines.routineDetailQueryConfig(unresolved, 'r1', fetchDetailSpy).queryOptions,
+    );
+
+    const done = new Promise<void>((res) => {
+      const unsub = observer.subscribe((result) => {
+        if (result.status === 'success') {
+          unsub();
+          res();
+        }
+      });
+    });
+
+    await Promise.resolve();
+    expect(fetchDetailSpy).not.toHaveBeenCalled();
+    expect(hasAnonymousKey(client)).toBe(false);
+
+    const resolvedCfg = routines.routineDetailQueryConfig(resolved, 'r1', fetchDetailSpy);
+    expect(resolvedCfg.queryOptions.enabled).toBe(true);
+    expect(resolvedCfg.queryOptions.queryKey).toEqual(['routines', 'user-a', 'detail', 'r1']);
+
+    observer.setOptions(resolvedCfg.queryOptions);
+    await done;
+
+    expect(fetchDetailSpy).toHaveBeenCalledTimes(1);
+    expect(client.getQueryData<RoutineDetail>(routines.routineKeys.detail('user-a', 'r1'))).toEqual(sampleDetail);
+    expect(hasAnonymousKey(client)).toBe(false);
+    client.clear();
+  });
+
+  it('isolates routine-builder detail keys and cached data between user A and user B', () => {
+    const client = makeClient();
+    const userADetail: RoutineDetail = {
+      ...sampleDetail,
+      routine: { ...sampleDetail.routine, name: 'Alice Push' },
+    };
+    const userBDetail: RoutineDetail = {
+      ...sampleDetail,
+      routine: { ...sampleDetail.routine, name: 'Bob Push' },
+    };
+
+    const cfgA = routines.routineDetailQueryConfig(
+      { status: 'authenticated', user: { id: 'user-a' } },
+      'r1',
+      async () => userADetail,
+    );
+    const cfgB = routines.routineDetailQueryConfig(
+      { status: 'authenticated', user: { id: 'user-b' } },
+      'r1',
+      async () => userBDetail,
+    );
+
+    expect(cfgA.queryOptions.queryKey).not.toEqual(cfgB.queryOptions.queryKey);
+
+    client.setQueryData(cfgA.queryOptions.queryKey, userADetail);
+    const observer = new QueryObserver(client, cfgA.queryOptions);
+    expect(observer.getCurrentResult().data).toEqual(userADetail);
+
+    observer.setOptions(cfgB.queryOptions);
+    expect(observer.getCurrentResult().data).toBeUndefined();
+    client.clear();
   });
 });

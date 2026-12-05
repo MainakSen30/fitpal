@@ -33,9 +33,12 @@ export default function ProfileScreen() {
       description="Identity, body context, goals and account control in one place."
       loading={profileQuery.isPending}
       error={profileQuery.message}
-      onRetry={() => void profileQuery.refetch()}
+      onRetry={() => {
+        if (profileQuery.userId) void profileQuery.refetch();
+      }}
       refreshing={profileQuery.isFetching}
       onRefresh={() => {
+        if (!profileQuery.userId) return;
         void profileQuery.refetch();
         void nutritionQuery.refetch();
       }}

@@ -82,8 +82,10 @@ export default function DietProfileScreen() {
     setSuccess(null);
     try {
       const saved = await saveNutritionPreferences(nutritionInputFromDraft(draft));
-      queryClient.setQueryData(profileKeys.nutrition(query.userId), saved);
-      await queryClient.invalidateQueries({ queryKey: profileKeys.nutrition(query.userId) });
+      if (query.userId) {
+        queryClient.setQueryData(profileKeys.nutrition(query.userId), saved);
+        await queryClient.invalidateQueries({ queryKey: profileKeys.nutrition(query.userId) });
+      }
       setSuccess('Dietary preferences saved.');
     } catch (error) {
       setFormError(profileErrorMessage(error));

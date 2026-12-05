@@ -79,8 +79,10 @@ export default function HealthProfileScreen() {
     setSuccess(null);
     try {
       const saved = await updateProfile(profilePatchFromDraft(draft, profile.unitSystem));
-      queryClient.setQueryData(profileKeys.detail(query.userId), saved);
-      await queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) });
+      if (query.userId) {
+        queryClient.setQueryData(profileKeys.detail(query.userId), saved);
+        await queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) });
+      }
       setSuccess('Body and health details saved.');
     } catch (error) {
       setFormError(profileErrorMessage(error));

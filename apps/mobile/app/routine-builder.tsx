@@ -7,6 +7,7 @@ import { ArrowLeft } from 'lucide-react-native';
 import {
   BuilderNameField,
   DashboardActionButton,
+  DashboardErrorState,
   DashboardSkeleton,
   ExerciseEntry,
   ExerciseRow,
@@ -22,13 +23,13 @@ import {
   normalizeExerciseName,
   normalizeRoutineName,
   parseTargets,
+  routineDetailQueryConfig,
   routineErrorMessage,
   routineKeys,
   routineNameError,
-  searchExercises,
+  routineSearchQueryConfig,
   toDraftExercises,
   updateRoutineName,
-  fetchRoutine,
   type ExerciseDraft,
 } from '../src/lib/routines';
 import { useSessionSnapshot } from '../src/lib/session';
@@ -41,14 +42,12 @@ export default function RoutineBuilderScreen() {
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const editingId = Array.isArray(params.id) ? params.id[0] : params.id;
   const sessionState = useSessionSnapshot();
-  const userId = sessionState.user?.id ?? 'anonymous';
+  const { userId, queryOptions: detailQueryOptions } = routineDetailQueryConfig(
+    sessionState,
+    editingId,
+  );
 
-  const detailQuery = useQuery({
-    queryKey: routineKeys.detail(userId, editingId ?? 'new'),
-    queryFn: () => fetchRoutine(editingId as string),
-    enabled: Boolean(editingId) && sessionState.status === 'authenticated',
-    staleTime: 30_000,
-  });
+  const detailQuery = useQuery(detailQueryOptions);
 
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -56,12 +55,13 @@ export default function RoutineBuilderScreen() {
   const initialized = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!editingId || !detailQuery.data || initialized.current === editingId) return;
+    const key = userId && editingId ? `${userId}:${editingId}` : null;
+    if (!key || !detailQuery.data || initialized.current === key) return;
     setName(detailQuery.data.routine.name);
     setNameTouched(true);
     setDrafts(toDraftExercises(detailQuery.data.exercises));
-    initialized.current = editingId;
-  }, [editingId, detailQuery.data]);
+    initialized.current = key;
+  }, [userId, editingId, detailQuery.data]);
 
   const [entryOpen, setEntryOpen] = useState(false);
   const [exerciseName, setExerciseName] = useState('');
@@ -74,12 +74,12 @@ export default function RoutineBuilderScreen() {
     return () => clearTimeout(timer);
   }, [exerciseName]);
 
-  const searchQuery = useQuery({
-    queryKey: routineKeys.search(userId, searchTerm),
-    queryFn: () => searchExercises(searchTerm),
-    enabled: entryOpen && searchTerm.length >= 2,
-    staleTime: 30_000,
-  });
+  const { queryOptions: searchQueryOptions } = routineSearchQueryConfig(
+    sessionState,
+    entryOpen,
+    searchTerm,
+  );
+  const searchQuery = useQuery(searchQueryOptions);
   const suggestions = searchTerm.length >= 2 ? searchQuery.data ?? [] : [];
   const matchedExisting = suggestions.some(
     (exercise) => normalizeExerciseName(exercise.name) === normalizeExerciseName(exerciseName),
@@ -174,13 +174,15 @@ export default function RoutineBuilderScreen() {
       return routineId as string;
     },
     onSuccess: async (routineId) => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: routineKeys.list(userId) }),
-        queryClient.invalidateQueries({ queryKey: routineKeys.detail(userId, routineId) }),
-        queryClient.invalidateQueries({ queryKey: dashboardKeys.routines(userId) }),
-        queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
-        queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
-      ]);
+      if (userId) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: routineKeys.list(userId) }),
+          queryClient.invalidateQueries({ queryKey: routineKeys.detail(userId, routineId) }),
+          queryClient.invalidateQueries({ queryKey: dashboardKeys.routines(userId) }),
+          queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
+          queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
+        ]);
+      }
       router.back();
     },
     onError: (error) => {
@@ -195,7 +197,8 @@ export default function RoutineBuilderScreen() {
       setFormError(error);
       return;
     }
-    if (editingId && detailQuery.isPending) return;
+    if (!userId) return;
+    if (editingId && (detailQuery.isPending || !detailQuery.data)) return;
     setFormError(null);
     saveMutation.mutate();
   };
@@ -214,7 +217,9 @@ export default function RoutineBuilderScreen() {
         refreshControl={
           <RefreshControl
             refreshing={detailQuery.isFetching && isEditing}
-            onRefresh={() => void detailQuery.refetch()}
+            onRefresh={() => {
+              if (isEditing && userId) void detailQuery.refetch();
+            }}
             tintColor={brand.cream300}
           />
         }
@@ -240,6 +245,13 @@ export default function RoutineBuilderScreen() {
             <DashboardSkeleton height={92} />
             <DashboardSkeleton height={120} />
           </View>
+        ) : isEditing && detailQuery.isError && !detailQuery.data ? (
+          <DashboardErrorState
+            message={routineErrorMessage(detailQuery.error)}
+            onRetry={() => {
+              if (userId) void detailQuery.refetch();
+            }}
+          />
         ) : (
           <View style={styles.stack}>
             <BuilderNameField

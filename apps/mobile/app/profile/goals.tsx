@@ -86,8 +86,10 @@ export default function GoalsProfileScreen() {
     setSuccess(null);
     try {
       const saved = await saveNutritionPreferences(nutritionInputFromDraft(draft));
-      queryClient.setQueryData(profileKeys.nutrition(query.userId), saved);
-      await queryClient.invalidateQueries({ queryKey: profileKeys.nutrition(query.userId) });
+      if (query.userId) {
+        queryClient.setQueryData(profileKeys.nutrition(query.userId), saved);
+        await queryClient.invalidateQueries({ queryKey: profileKeys.nutrition(query.userId) });
+      }
       setSuccess('Goal and budget saved.');
     } catch (error) {
       setFormError(profileErrorMessage(error));

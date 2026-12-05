@@ -1,4 +1,6 @@
 import { api } from './api';
+import { resolveAuthenticatedUserId } from './profile';
+import type { SessionSnapshot } from './session';
 
 export type Routine = {
   id: string;
@@ -52,6 +54,45 @@ export const routineKeys = {
   detail: (userId: string, id: string) => [...routineKeys.all(userId), 'detail', id] as const,
   search: (userId: string, query: string) => [...routineKeys.all(userId), 'search', query] as const,
 };
+
+export function routineDetailQueryConfig(
+  state: SessionSnapshot,
+  routineId: string | undefined,
+  queryFn: () => Promise<RoutineDetail> = () => fetchRoutine(routineId as string),
+) {
+  const userId = resolveAuthenticatedUserId(state);
+  return {
+    userId,
+    queryOptions: {
+      queryKey: userId
+        ? routineKeys.detail(userId, routineId ?? 'new')
+        : (['routines', null, 'detail', routineId ?? 'new'] as const),
+      queryFn,
+      enabled: Boolean(routineId) && userId !== null,
+      staleTime: 30_000,
+    },
+  };
+}
+
+export function routineSearchQueryConfig(
+  state: SessionSnapshot,
+  entryOpen: boolean,
+  searchTerm: string,
+  queryFn: () => Promise<Exercise[]> = () => searchExercises(searchTerm),
+) {
+  const userId = resolveAuthenticatedUserId(state);
+  return {
+    userId,
+    queryOptions: {
+      queryKey: userId
+        ? routineKeys.search(userId, searchTerm)
+        : (['routines', null, 'search', searchTerm] as const),
+      queryFn,
+      enabled: userId !== null && entryOpen && searchTerm.length >= 2,
+      staleTime: 30_000,
+    },
+  };
+}
 
 export async function fetchRoutines(): Promise<Routine[]> {
   const { data } = await api.get<{ routines: Routine[] }>('/routines');

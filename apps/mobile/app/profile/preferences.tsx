@@ -80,13 +80,15 @@ export default function PreferencesProfileScreen() {
     setSuccess(null);
     try {
       const saved = await updatePreferences({ unitSystem: draft.unitSystem, timezone: draft.timezone.trim() });
-      queryClient.setQueryData(profileKeys.detail(query.userId), saved);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) }),
-        queryClient.invalidateQueries({ queryKey: logbookKeys.all(query.userId) }),
-        queryClient.invalidateQueries({ queryKey: dashboardKeys.weekly(query.userId) }),
-        queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(query.userId) }),
-      ]);
+      if (query.userId) {
+        queryClient.setQueryData(profileKeys.detail(query.userId), saved);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) }),
+          queryClient.invalidateQueries({ queryKey: logbookKeys.all(query.userId) }),
+          queryClient.invalidateQueries({ queryKey: dashboardKeys.weekly(query.userId) }),
+          queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(query.userId) }),
+        ]);
+      }
       setSuccess('Preferences saved.');
     } catch (error) {
       setFormError(profileErrorMessage(error));

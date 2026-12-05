@@ -1,6 +1,7 @@
 import { dateOnlyToIso, isValidDateOnly } from '@fitpal/shared';
 import { api } from './api';
 import { formatWeight, toDisplayWeight, type WeightUnit } from './logbook';
+import type { SessionSnapshot } from './session';
 
 export type UnitSystem = 'metric' | 'imperial';
 export type BiologicalSex = 'male' | 'female';
@@ -67,6 +68,44 @@ export const profileKeys = {
   detail: (userId: string) => [...profileKeys.all(userId), 'detail'] as const,
   nutrition: (userId: string) => [...profileKeys.all(userId), 'nutrition'] as const,
 };
+
+export function resolveAuthenticatedUserId(state: SessionSnapshot): string | null {
+  if (state.status !== 'authenticated') return null;
+  const id = state.user?.id;
+  return typeof id === 'string' && id.length > 0 ? id : null;
+}
+
+export function profileDetailQueryConfig(
+  state: SessionSnapshot,
+  queryFn: () => Promise<Profile> = fetchProfile,
+) {
+  const userId = resolveAuthenticatedUserId(state);
+  return {
+    userId,
+    queryOptions: {
+      queryKey: userId ? profileKeys.detail(userId) : (['profile', null, 'detail'] as const),
+      queryFn,
+      enabled: userId !== null,
+      staleTime: 30_000,
+    },
+  };
+}
+
+export function nutritionQueryConfig(
+  state: SessionSnapshot,
+  queryFn: () => Promise<NutritionPreferences> = fetchNutritionPreferences,
+) {
+  const userId = resolveAuthenticatedUserId(state);
+  return {
+    userId,
+    queryOptions: {
+      queryKey: userId ? profileKeys.nutrition(userId) : (['profile', null, 'nutrition'] as const),
+      queryFn,
+      enabled: userId !== null,
+      staleTime: 30_000,
+    },
+  };
+}
 
 export async function fetchProfile(): Promise<Profile> {
   const response = await api.get<{ profile: Profile }>('/profile');

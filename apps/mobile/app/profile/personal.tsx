@@ -72,8 +72,10 @@ export default function PersonalProfileScreen() {
     setSuccess(null);
     try {
       const saved = await updateProfile(profilePatchFromDraft(draft, query.data.unitSystem));
-      queryClient.setQueryData(profileKeys.detail(query.userId), saved);
-      await queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) });
+      if (query.userId) {
+        queryClient.setQueryData(profileKeys.detail(query.userId), saved);
+        await queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) });
+      }
       const token = session.currentToken();
       const currentUser = session.getSnapshot().user;
       if (token && currentUser) session.establish(token, { ...currentUser, name: saved.name });
