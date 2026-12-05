@@ -321,6 +321,12 @@ export function createSessionController(options: {
     return invalidate(rejectedToken);
   }
 
+  /**
+   * restore() and token-only establish() each start a new revision, so their
+   * /auth/me work is intentionally never coalesced -- even for identical
+   * tokens -- because a cross-generation result cannot prove the newer session
+   * is still active. Overlap costs one redundant request, never a stale write.
+   */
   function restore(): Promise<void> {
     if (pendingRestore && pendingRestoreRevision === revision) return pendingRestore;
 
@@ -395,6 +401,8 @@ export function createSessionController(options: {
     if (snapshot.status === 'error' && snapshot.errorReason === 'cleanup') {
       return invalidate();
     }
+    // A token-only session already owns a valid token; re-validate in place
+    // instead of restore(), which re-reads storage and can block on failure.
     if (snapshot.status === 'authenticated' && !snapshot.user && token) {
       await bootstrapIdentity();
       return true;

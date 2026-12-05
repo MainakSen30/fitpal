@@ -946,6 +946,29 @@ describe('restore and bootstrap request coordination', () => {
     expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: user2 });
   });
 
+  it('reuses one restore validation for repeat restore calls in the same generation, then issues a fresh one later', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 'stored-token') });
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+
+    const first = controller.restore();
+    await Promise.resolve();
+    const second = controller.restore();
+
+    // Same active generation: the second call joins the in-flight restore.
+    expect(deps.validate).toHaveBeenCalledTimes(1);
+
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await Promise.all([first, second]);
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+
+    // The settled single-flight must not persist: a later restore revalidates.
+    deps.validate.mockImplementation(async () => ({ kind: 'authenticated', user: USER }));
+    await controller.restore();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+  });
+
   it('does not issue duplicate validation when bootstrapIdentity or retry is called while restore is active', async () => {
     const restoreGate = deferred<SessionValidation>();
     const deps = makeDeps({ readToken: mock(async () => 'stored-token') });
@@ -1032,6 +1055,8 @@ describe('identity bootstrap retry behavior', () => {
 
     retryGate.resolve({ kind: 'authenticated', user: USER });
     expect(await retryPromise).toBe(true);
+    // Retry rides the existing token via bootstrap, never a storage re-read.
+    expect(deps.storage.readToken).not.toHaveBeenCalled();
     expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
   });
 
