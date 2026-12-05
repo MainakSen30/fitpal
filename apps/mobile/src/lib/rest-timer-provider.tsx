@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { AppState, Vibration, type AppStateStatus } from 'react-native';
 import {
-  shouldNotifyRestTimerCompletion,
+  shouldDeliverRestTimerCompletionFeedback,
   shouldSyncRestTimerOnAppState,
 } from './rest-timer-lifecycle';
 import {
@@ -18,6 +18,11 @@ import {
   type RestTimerHydrationError,
   type RestTimerHydrationStatus,
 } from './rest-timer-hydration';
+import {
+  createRestTimerPersistence,
+  restTimerPersistenceError,
+  type RestTimerPersistenceError,
+} from './rest-timer-persistence';
 import { useSessionSnapshot } from './session';
 import { createRestTimerStorage, type RestTimerStorage } from './rest-timer-storage';
 import {
@@ -25,7 +30,6 @@ import {
   adjustRestTimerDuration,
   createRestTimerState,
   formatRestTimerMs,
-  idleRestTimerState,
   pauseRestTimer,
   resetRestTimer,
   restTimerRemainingMs,
@@ -54,6 +58,12 @@ export type RestTimerController = {
   skip: () => void;
   reset: () => void;
   adjustDuration: (deltaSeconds: number) => void;
+  /** True while a completion is complete in memory but not durably marked. */
+  feedbackPending: boolean;
+  /** Last failed transition/completion write, for a deliberate retry. */
+  persistenceError: RestTimerPersistenceError | null;
+  /** Re-persists the current in-memory state with a fresh revision. */
+  retryPersistence: () => void;
 };
 
 const RestTimerContextValue = createContext<RestTimerController | null>(null);
@@ -62,7 +72,7 @@ const TICK_MS_RUNNING = 250;
 
 /**
  * Phase 5.2A: one storage controller for every production provider operation.
- * Phase 5.2B must reuse this same instance for transition writes.
+ * Phase 5.2B reuses this same instance for transition writes.
  */
 export const restTimerStorage = createRestTimerStorage();
 
@@ -77,7 +87,6 @@ export function resolveConfiguredDurationSeconds(
 ): number {
   return configuredDurationSeconds;
 }
-
 
 export function shouldShowRestTimerPill(status: RestTimerStatus): boolean {
   return status === 'running' || status === 'paused' || status === 'complete';
@@ -102,6 +111,13 @@ export function RestTimerProvider({
     sessionState.status === 'authenticated' && sessionState.user?.id
       ? sessionState.user.id
       : null;
+  // Revision allocation is a separate responsibility from storage serialization
+  // and from the provider's hydration/identity guards. See rest-timer-persistence.
+  const persistence = useMemo(
+    () => createRestTimerPersistence({ storage, now: () => Date.now() }),
+    [storage],
+  );
+
   const [state, setState] = useState<RestTimerState>(() => createRestTimerState());
   const [configuredDurationSeconds, setConfiguredDurationSeconds] = useState(
     REST_TIMER_DEFAULT_SECONDS,
@@ -111,20 +127,157 @@ export function RestTimerProvider({
     status: 'loading',
     userId: null,
   });
+  const [feedbackPending, setFeedbackPending] = useState(false);
+  const [persistenceError, setPersistenceError] = useState<RestTimerPersistenceError | null>(null);
+
   const hydrationRunRef = useRef(0);
-  /**
-   * Phase 5.2B handoff: the last durable revision observed for the hydrated
-   * user. This phase only retains it; transitions must allocate revision + 1.
-   */
-  const persistedRevisionRef = useRef<{ userId: string; revision: number | null } | null>(null);
-  const completionNotifiedRef = useRef(false);
-  const feedbackDeliveryBlockedRef = useRef(false);
+  // Timer/configured/app-state refs are written at the same moment as their
+  // React state, so handlers and async results always see the committed value.
   const stateRef = useRef(state);
-  stateRef.current = state;
+  const configuredDurationRef = useRef(configuredDurationSeconds);
+  const activeUserIdRef = useRef<string | null>(null);
+  activeUserIdRef.current = authenticatedUserId;
+  /** Set only after hydration finishes for the active user; blocks all writes. */
+  const readyUserIdRef = useRef<string | null>(null);
+  const appIsActiveRef = useRef(appIsActive);
+
+  /**
+   * Incremented by every explicit transition and identity change. A completion
+   * write may only deliver feedback while its captured generation is current.
+   */
+  const transitionGenerationRef = useRef(0);
+  const completionRestoredRef = useRef(false);
+  const feedbackDeliveredRef = useRef(false);
+  const completionNotifiedRef = useRef(false);
+  const feedbackPendingRef = useRef(feedbackPending);
+
+  const updateFeedbackPending = useCallback((next: boolean) => {
+    feedbackPendingRef.current = next;
+    setFeedbackPending(next);
+  }, []);
+
+  const updatePersistenceError = useCallback((next: RestTimerPersistenceError | null) => {
+    setPersistenceError(next);
+  }, []);
+
+  const resetCompletionState = useCallback(() => {
+    completionRestoredRef.current = false;
+    feedbackDeliveredRef.current = false;
+    completionNotifiedRef.current = false;
+    if (feedbackPendingRef.current) updateFeedbackPending(false);
+  }, [updateFeedbackPending]);
+
+  const persistTransition = useCallback(
+    (next: RestTimerState) => {
+      const userId = activeUserIdRef.current;
+      if (!userId || readyUserIdRef.current !== userId) return;
+      void persistence
+        .persist({
+          userId,
+          state: next,
+          configuredDurationSeconds: configuredDurationRef.current,
+        })
+        .then((result) => {
+          if (activeUserIdRef.current !== userId) return;
+          updatePersistenceError(restTimerPersistenceError(result));
+        });
+    },
+    [persistence, updatePersistenceError],
+  );
+
+  const persistCompletion = useCallback(
+    (completeState: RestTimerState, options: { restored: boolean }) => {
+      const userId = activeUserIdRef.current;
+      if (!userId || readyUserIdRef.current !== userId) return;
+      if (completeState.status !== 'complete') return;
+
+      const generation = transitionGenerationRef.current;
+      completionRestoredRef.current = options.restored;
+      updateFeedbackPending(true);
+
+      void persistence
+        .persist({
+          userId,
+          state: completeState,
+          configuredDurationSeconds: configuredDurationRef.current,
+          // Mark-before-vibrate: the durable snapshot always says delivered. If
+          // the write fails, nothing vibrates and feedback stays retryable.
+          completionFeedbackDelivered: true,
+        })
+        .then((result) => {
+          if (generation !== transitionGenerationRef.current) return;
+          if (activeUserIdRef.current !== userId) return;
+          if (stateRef.current.status !== 'complete') return;
+
+          const shouldVibrate = shouldDeliverRestTimerCompletionFeedback({
+            persistOutcome: result.kind,
+            restored: options.restored,
+            appState: appIsActiveRef.current ? 'active' : 'background',
+            alreadyDelivered:
+              feedbackDeliveredRef.current || completionNotifiedRef.current,
+            stateStatus: stateRef.current.status,
+            persistedUserId: userId,
+            activeUserId: activeUserIdRef.current,
+            isCurrentGeneration: generation === transitionGenerationRef.current,
+          });
+
+          if (result.kind === 'ok') {
+            feedbackDeliveredRef.current = true;
+            updateFeedbackPending(false);
+            updatePersistenceError(null);
+            if (shouldVibrate) {
+              completionNotifiedRef.current = true;
+              try {
+                Vibration.vibrate(120);
+              } catch {
+                // Visual completion remains the fallback when vibration is unavailable.
+              }
+            }
+            return;
+          }
+
+          // Keep the completion + notice eligibility recoverable in memory. No
+          // tight auto-retry: only a deliberate retryPersistence() or a genuine
+          // new transition may try again, with a fresh revision.
+          updateFeedbackPending(true);
+          const error = restTimerPersistenceError(result);
+          if (error) updatePersistenceError(error);
+        });
+    },
+    [persistence, updateFeedbackPending, updatePersistenceError],
+  );
+
+  /**
+   * Commits an engine transition and persists exactly the transitions that
+   * change durable state. Ticks that return the same state object are ignored.
+   */
+  const commitTransition = useCallback(
+    (next: RestTimerState) => {
+      const prev = stateRef.current;
+      if (next === prev) return;
+      stateRef.current = next;
+      setState(next);
+
+      if (next.status === 'complete') {
+        if (prev.status !== 'complete') {
+          persistCompletion(next, { restored: false });
+        }
+        return;
+      }
+
+      resetCompletionState();
+      persistTransition(next);
+    },
+    [persistCompletion, persistTransition, resetCompletionState],
+  );
 
   const runHydration = useCallback(
     (userId: string) => {
       const run = ++hydrationRunRef.current;
+      // Invalidate any completion feedback from before a re-hydration/identity
+      // change so a late write cannot vibrate for the new session.
+      transitionGenerationRef.current += 1;
+      readyUserIdRef.current = null;
       setHydration({ status: 'loading', userId });
       void loadRestTimerHydration({
         storage,
@@ -134,43 +287,76 @@ export function RestTimerProvider({
       }).then((outcome) => {
         if (!outcome || run !== hydrationRunRef.current) return;
         if (outcome.kind === 'error') {
-          setState(createRestTimerState());
+          persistence.reset();
+          readyUserIdRef.current = null;
+          const idle = createRestTimerState();
+          stateRef.current = idle;
+          setState(idle);
+          configuredDurationRef.current = REST_TIMER_DEFAULT_SECONDS;
           setConfiguredDurationSeconds(REST_TIMER_DEFAULT_SECONDS);
-          persistedRevisionRef.current = { userId, revision: null };
-          completionNotifiedRef.current = false;
-          feedbackDeliveryBlockedRef.current = false;
+          resetCompletionState();
+          updatePersistenceError(null);
           setHydration({ status: 'error', userId, error: outcome.reason });
           return;
         }
+
+        // Seed before exposing "ready" so every later transition revision is
+        // strictly greater than the restored snapshot's revision.
+        persistence.seed(userId, outcome.revision);
+        readyUserIdRef.current = userId;
+        stateRef.current = outcome.state;
         setState(outcome.state);
+        configuredDurationRef.current = outcome.configuredDurationSeconds;
         setConfiguredDurationSeconds(outcome.configuredDurationSeconds);
-        persistedRevisionRef.current = { userId, revision: outcome.revision };
-        completionNotifiedRef.current = false;
-        feedbackDeliveryBlockedRef.current = outcome.feedbackDeliveryBlocked;
+        resetCompletionState();
+        updatePersistenceError(null);
         setHydration({ status: 'ready', userId });
+
+        if (outcome.state.status === 'complete') {
+          // A restored pending completion is durably marked but stays silent
+          // (Phase 5.2A); it is never allowed to vibrate on restore.
+          persistCompletion(outcome.state, { restored: true });
+        }
       });
     },
-    [storage],
+    [
+      storage,
+      persistence,
+      persistCompletion,
+      resetCompletionState,
+      updatePersistenceError,
+    ],
   );
 
   useEffect(() => {
     hydrationRunRef.current += 1;
-    setState(createRestTimerState());
+    persistence.reset();
+    readyUserIdRef.current = null;
+    const idle = createRestTimerState();
+    stateRef.current = idle;
+    setState(idle);
+    configuredDurationRef.current = REST_TIMER_DEFAULT_SECONDS;
     setConfiguredDurationSeconds(REST_TIMER_DEFAULT_SECONDS);
-    persistedRevisionRef.current = null;
-    completionNotifiedRef.current = false;
-    feedbackDeliveryBlockedRef.current = false;
+    resetCompletionState();
+    updatePersistenceError(null);
     if (!authenticatedUserId) {
-      // No user-scoped key may be read. Stay safely unhydrated until a real ID
-      // exists; never fall back to a global or another user's timer key.
+      // No user-scoped key may be read or written. Stay safely unhydrated until
+      // a real ID exists; never fall back to a global or another user's key.
       setHydration({ status: 'loading', userId: null });
       return;
     }
     runHydration(authenticatedUserId);
     return () => {
       hydrationRunRef.current += 1;
+      transitionGenerationRef.current += 1;
     };
-  }, [authenticatedUserId, runHydration]);
+  }, [
+    authenticatedUserId,
+    runHydration,
+    persistence,
+    resetCompletionState,
+    updatePersistenceError,
+  ]);
 
   const retryHydration = useCallback(() => {
     if (!authenticatedUserId) return;
@@ -178,16 +364,16 @@ export function RestTimerProvider({
   }, [authenticatedUserId, runHydration]);
 
   const syncNow = useCallback(() => {
-    const now = Date.now();
-    setState((prev) => {
-      const next = syncRestTimer(prev, now);
-      return next === prev ? prev : next;
-    });
-  }, []);
+    const prev = stateRef.current;
+    const next = syncRestTimer(prev, Date.now());
+    if (next === prev) return;
+    commitTransition(next);
+  }, [commitTransition]);
 
   useEffect(() => {
     const handleAppStateChange = (next: AppStateStatus) => {
       const isActive = shouldSyncRestTimerOnAppState(next);
+      appIsActiveRef.current = isActive;
       setAppIsActive(isActive);
       if (isActive) {
         syncNow();
@@ -206,80 +392,103 @@ export function RestTimerProvider({
     return () => clearInterval(id);
   }, [state.status, syncNow]);
 
-  useEffect(() => {
-    if (state.status === 'complete') {
-      if (feedbackDeliveryBlockedRef.current) return;
-      if (shouldNotifyRestTimerCompletion(state.status, appIsActive ? 'active' : 'background', completionNotifiedRef.current)) {
-        completionNotifiedRef.current = true;
-        try {
-          Vibration.vibrate(120);
-        } catch {
-          // Visual completion remains the fallback when vibration is unavailable.
-        }
-      }
-      return;
-    }
-    completionNotifiedRef.current = false;
-  }, [state.status, appIsActive]);
-
-  const start = useCallback((seconds?: number, context?: RestTimerContext) => {
-    const duration = seconds ?? configuredDurationSeconds;
-    setConfiguredDurationSeconds(duration);
-    completionNotifiedRef.current = false;
-    feedbackDeliveryBlockedRef.current = false;
-    setState(startRestTimer(duration, Date.now(), context));
-  }, [configuredDurationSeconds]);
+  const start = useCallback(
+    (seconds?: number, context?: RestTimerContext) => {
+      const duration = seconds ?? configuredDurationRef.current;
+      configuredDurationRef.current = duration;
+      setConfiguredDurationSeconds(duration);
+      transitionGenerationRef.current += 1;
+      commitTransition(startRestTimer(duration, Date.now(), context));
+    },
+    [commitTransition],
+  );
 
   const pause = useCallback(() => {
-    setState((prev) => pauseRestTimer(prev, Date.now()));
-  }, []);
+    const prev = stateRef.current;
+    const next = pauseRestTimer(prev, Date.now());
+    if (next === prev) return;
+    transitionGenerationRef.current += 1;
+    commitTransition(next);
+  }, [commitTransition]);
 
   const resume = useCallback(() => {
-    completionNotifiedRef.current = false;
-    setState((prev) => resumeRestTimer(prev, Date.now()));
-  }, []);
+    const prev = stateRef.current;
+    const next = resumeRestTimer(prev, Date.now());
+    if (next === prev) return;
+    transitionGenerationRef.current += 1;
+    commitTransition(next);
+  }, [commitTransition]);
 
   const skip = useCallback(() => {
-    completionNotifiedRef.current = false;
-    setState(skipRestTimer(createRestTimerState()));
-  }, []);
+    transitionGenerationRef.current += 1;
+    commitTransition(skipRestTimer(stateRef.current));
+  }, [commitTransition]);
 
   const reset = useCallback(() => {
-    completionNotifiedRef.current = false;
-    setState((prev) => resetRestTimer(prev));
-  }, []);
-
-  const adjustDuration = useCallback((deltaSeconds: number) => {
     const prev = stateRef.current;
-    if (prev.status === 'idle') {
-      setConfiguredDurationSeconds((current) => adjustRestTimerDuration(current, deltaSeconds));
+    const next = resetRestTimer(prev);
+    if (next === prev) return;
+    transitionGenerationRef.current += 1;
+    commitTransition(next);
+  }, [commitTransition]);
+
+  const adjustDuration = useCallback(
+    (deltaSeconds: number) => {
+      const prev = stateRef.current;
+      if (prev.status === 'idle') {
+        const nextSeconds = adjustRestTimerDuration(
+          configuredDurationRef.current,
+          deltaSeconds,
+        );
+        if (nextSeconds === configuredDurationRef.current) return;
+        configuredDurationRef.current = nextSeconds;
+        setConfiguredDurationSeconds(nextSeconds);
+        // The timer stays idle, so persist the idle representation with the new
+        // configured duration rather than skipping the write.
+        persistTransition(prev);
+        return;
+      }
+      if (prev.status === 'complete') return;
+
+      const currentSeconds = Math.max(1, Math.round(prev.durationMs / 1000));
+      const nextSeconds = adjustRestTimerDuration(currentSeconds, deltaSeconds);
+      if (nextSeconds === currentSeconds) return;
+      const nextDurationMs = nextSeconds * 1000;
+      configuredDurationRef.current = nextSeconds;
+      setConfiguredDurationSeconds(nextSeconds);
+      transitionGenerationRef.current += 1;
+
+      let next: RestTimerState;
+      if (prev.status === 'paused') {
+        next = {
+          ...prev,
+          durationMs: nextDurationMs,
+          remainingMs: Math.min(prev.remainingMs, nextDurationMs),
+        };
+      } else {
+        const now = Date.now();
+        const deltaMs = (nextSeconds - currentSeconds) * 1000;
+        const nextDeadline = Math.min(now + nextDurationMs, Math.max(now, prev.deadline + deltaMs));
+        next = syncRestTimer(
+          { ...prev, durationMs: nextDurationMs, deadline: nextDeadline },
+          now,
+        );
+      }
+      commitTransition(next);
+    },
+    [commitTransition, persistTransition],
+  );
+
+  const retryPersistence = useCallback(() => {
+    const userId = activeUserIdRef.current;
+    if (!userId || readyUserIdRef.current !== userId) return;
+    const current = stateRef.current;
+    if (current.status === 'complete') {
+      persistCompletion(current, { restored: completionRestoredRef.current });
       return;
     }
-    if (prev.status === 'complete') return;
-    const currentSeconds = Math.max(1, Math.round(prev.durationMs / 1000));
-    const nextSeconds = adjustRestTimerDuration(currentSeconds, deltaSeconds);
-    if (nextSeconds === currentSeconds) return;
-    const nextDurationMs = nextSeconds * 1000;
-    setConfiguredDurationSeconds(nextSeconds);
-    setState((current) => {
-      if (current.status === 'idle' || current.status === 'complete') return current;
-      const currentSecs = Math.max(1, Math.round(current.durationMs / 1000));
-      const nextSecs = adjustRestTimerDuration(currentSecs, deltaSeconds);
-      if (nextSecs === currentSecs) return current;
-      const nextDurMs = nextSecs * 1000;
-      if (current.status === 'paused') {
-        return {
-          ...current,
-          durationMs: nextDurMs,
-          remainingMs: Math.min(current.remainingMs, nextDurMs),
-        };
-      }
-      const now = Date.now();
-      const deltaMs = (nextSecs - currentSecs) * 1000;
-      const nextDeadline = Math.min(now + nextDurMs, Math.max(now, current.deadline + deltaMs));
-      return syncRestTimer({ ...current, durationMs: nextDurMs, deadline: nextDeadline }, now);
-    });
-  }, []);
+    persistTransition(current);
+  }, [persistCompletion, persistTransition]);
 
   const remainingMs = useMemo(() => restTimerRemainingMs(state, Date.now()), [state]);
   // For running state, remainingMs from memo can be stale between ticks; compute live-ish value
@@ -312,6 +521,9 @@ export function RestTimerProvider({
       skip,
       reset,
       adjustDuration,
+      feedbackPending,
+      persistenceError,
+      retryPersistence,
     }),
     [
       state,
@@ -328,6 +540,9 @@ export function RestTimerProvider({
       skip,
       reset,
       adjustDuration,
+      feedbackPending,
+      persistenceError,
+      retryPersistence,
     ],
   );
 
