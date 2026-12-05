@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import { beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test';
+import { createLogoutService } from './logout';
 import type { SessionStorage, SessionUser, SessionValidation } from './session';
 
 const secureStore = {
@@ -275,6 +276,247 @@ describe('401 and invalidation behavior', () => {
     expect(await controller.retry()).toBe(true);
     expect(deleteToken).toHaveBeenCalledTimes(2);
     expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+});
+
+describe('revoked-session local cleanup', () => {
+  it('drops the revoked token from memory before local deletion settles', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('revoked-token', USER);
+
+    expect(controller.remoteRevoked('revoked-token')).toBe(true);
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot()).toEqual({ status: 'loading', user: null });
+
+    controller.localCleanupFailed();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+  });
+
+  it('ignores revocation for a token that is no longer current', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('new-token', USER);
+
+    expect(controller.remoteRevoked('old-token')).toBe(false);
+    expect(controller.currentToken()).toBe('new-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('does not let a stale restore publish identity after revocation', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps({ readToken: mock(async () => 'stored-token') });
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('stored-token', USER);
+
+    const restoration = controller.restore();
+    await Promise.resolve();
+    expect(controller.remoteRevoked('stored-token')).toBe(true);
+
+    gate.resolve({ kind: 'authenticated', user: USER });
+    await restoration;
+    expect(controller.getSnapshot()).toEqual({ status: 'loading', user: null });
+  });
+
+  it('retries only local deletion after revocation and completes logout', async () => {
+    let deleteFails = true;
+    const deleteToken = mock(async () => {
+      if (deleteFails) throw new Error('SecureStore delete failed');
+    });
+    const deps = makeDeps({ deleteToken });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('revoked-token', USER);
+
+    expect(controller.remoteRevoked('revoked-token')).toBe(true);
+    // Mirrors the logout service's failed local deletion after server success.
+    await expect(deps.storage.deleteToken()).rejects.toThrow('SecureStore delete failed');
+    controller.localCleanupFailed();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+
+    deleteFails = false;
+    expect(await controller.retry()).toBe(true);
+    expect(deleteToken).toHaveBeenCalledTimes(2);
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+
+  it('keeps a failed cleanup retry recoverable', async () => {
+    const deleteToken = mock(async () => {
+      throw new Error('SecureStore delete failed');
+    });
+    const deps = makeDeps({ deleteToken });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('revoked-token', USER);
+    controller.remoteRevoked('revoked-token');
+    controller.localCleanupFailed();
+
+    expect(await controller.retry()).toBe(false);
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+    expect(await controller.retry()).toBe(false);
+    expect(deleteToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one cleanup retry across concurrent attempts', async () => {
+    const gate = deferred<void>();
+    let failInitialDelete = true;
+    const deleteToken = mock(async () => {
+      if (failInitialDelete) {
+        failInitialDelete = false;
+        throw new Error('SecureStore delete failed');
+      }
+      await gate.promise;
+    });
+    const deps = makeDeps({ deleteToken });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('revoked-token', USER);
+    controller.remoteRevoked('revoked-token');
+    await expect(deps.storage.deleteToken()).rejects.toThrow();
+    controller.localCleanupFailed();
+
+    const first = controller.retry();
+    const second = controller.retry();
+    await Promise.resolve();
+    expect(deleteToken).toHaveBeenCalledTimes(2);
+
+    gate.resolve();
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+
+  it('ignores cleanup failure unless a revocation is pending', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('active-token', USER);
+
+    controller.localCleanupFailed();
+    expect(controller.currentToken()).toBe('active-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('does not clobber a newer session when a stale cleanup failure resolves late', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('revoked-token', USER);
+    controller.remoteRevoked('revoked-token');
+    controller.establish('new-token', USER);
+
+    controller.localCleanupFailed();
+    expect(controller.currentToken()).toBe('new-token');
+    expect(controller.getSnapshot()).toEqual({ status: 'authenticated', user: USER });
+  });
+
+  it('does not expose authenticated content before a stored revoked token is validated', async () => {
+    const gate = deferred<SessionValidation>();
+    let deleteFails = true;
+    const deleteToken = mock(async () => {
+      if (deleteFails) throw new Error('SecureStore delete failed');
+    });
+    const deps = makeDeps({ readToken: mock(async () => 'revoked-token'), deleteToken });
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+
+    const restoration = controller.restore();
+    await Promise.resolve();
+    expect(controller.getSnapshot()).toEqual({ status: 'loading', user: null });
+
+    gate.resolve({ kind: 'unauthorized' });
+    await restoration;
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+
+    deleteFails = false;
+    expect(await controller.retry()).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+});
+
+describe('logout service and session cleanup', () => {
+  function wireLogout(options: { deleteFails: () => boolean }) {
+    const storage: SessionStorage = {
+      readToken: mock(async () => 'revoked-token'),
+      saveToken: mock(async () => {}),
+      deleteToken: mock(async () => {
+        if (options.deleteFails()) throw new Error('SecureStore delete failed');
+      }),
+    };
+    const controller = sessionModule.createSessionController({
+      storage,
+      validate: mock(async (): Promise<SessionValidation> => ({ kind: 'authenticated', user: USER })),
+    });
+    controller.establish('revoked-token', USER);
+    const post = mock(async () => ({}));
+    const service = createLogoutService({
+      getToken: storage.readToken,
+      deleteToken: storage.deleteToken,
+      post,
+      onRemoteRevoked: (token) => {
+        controller.remoteRevoked(token);
+      },
+    });
+    return { controller, service, storage, post };
+  }
+
+  it('Scenario A: a clean revoke deletes the token and completes unauthenticated', async () => {
+    const { controller, service, storage } = wireLogout({ deleteFails: () => false });
+
+    expect(await service.revoke()).toBe('revoked');
+    controller.logoutCompleted();
+
+    expect(storage.deleteToken).toHaveBeenCalledTimes(1);
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+  });
+
+  it('Scenario D: failed local deletion never leaves an authenticated session or repeats revoke', async () => {
+    let deleteFails = true;
+    const { controller, service, storage, post } = wireLogout({
+      deleteFails: () => deleteFails,
+    });
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    expect(controller.currentToken()).toBeNull();
+    expect(controller.getSnapshot().status).not.toBe('authenticated');
+
+    controller.localCleanupFailed();
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+
+    deleteFails = false;
+    expect(await controller.retry()).toBe(true);
+    expect(controller.getSnapshot()).toEqual({ status: 'unauthenticated', user: null });
+    expect(storage.deleteToken).toHaveBeenCalledTimes(2);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('Scenario D retry stays retryable if SecureStore keeps failing', async () => {
+    const { controller, service, storage } = wireLogout({ deleteFails: () => true });
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    controller.localCleanupFailed();
+
+    expect(await controller.retry()).toBe(false);
+    expect(controller.getSnapshot()).toEqual({
+      status: 'error',
+      user: null,
+      errorReason: 'cleanup',
+    });
+    expect(await controller.retry()).toBe(false);
+    expect(storage.deleteToken).toHaveBeenCalledTimes(3);
   });
 });
 

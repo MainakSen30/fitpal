@@ -79,14 +79,18 @@ describe('createLogoutService', () => {
     expect(deps.deleteToken).not.toHaveBeenCalled();
   });
 
-  it('reports a retryable failure when token deletion fails after revocation', async () => {
+  it('reports local cleanup pending when token deletion fails after revocation', async () => {
+    const onRemoteRevoked = mock((_token: string) => {});
     const deps = actions({
       deleteToken: mock(async () => {
         throw new Error('SecureStore unavailable');
       }),
+      onRemoteRevoked,
     });
 
-    expect(await createLogoutService(deps).revoke()).toBe('failed');
+    expect(await createLogoutService(deps).revoke()).toBe('local-cleanup-failed');
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(onRemoteRevoked).toHaveBeenCalledWith('session-token');
   });
 
   it('skips the API when no token is stored', async () => {
@@ -279,5 +283,110 @@ describe('createLogoutService', () => {
 
     expect(calls).toEqual(['cleanup', 'delete', 'invalidate']);
     expect(release).not.toHaveBeenCalled();
+  });
+
+  it('retries only local deletion after a successful remote revocation', async () => {
+    let deleteFails = true;
+    const onRemoteRevoked = mock((_token: string) => {});
+    const deps = actions({
+      onRemoteRevoked,
+      deleteToken: mock(async () => {
+        if (deleteFails) throw new Error('SecureStore unavailable');
+      }),
+    });
+    const service = createLogoutService(deps);
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    deleteFails = false;
+    expect(await service.revoke()).toBe('revoked');
+
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deps.deleteToken).toHaveBeenCalledTimes(2);
+    expect(onRemoteRevoked).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one local deletion retry across concurrent taps', async () => {
+    let deleteFails = true;
+    const gate = deferred();
+    const deleteToken = mock(async () => {
+      if (deleteFails) throw new Error('SecureStore unavailable');
+      await gate.promise;
+    });
+    const deps = actions({ deleteToken });
+    const service = createLogoutService(deps);
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    deleteFails = false;
+
+    const first = service.revoke();
+    const second = service.revoke();
+    await Promise.resolve();
+
+    expect(deleteToken).toHaveBeenCalledTimes(2);
+    expect(second).toBe(first);
+
+    gate.resolve();
+    expect(await first).toBe('revoked');
+    expect(await second).toBe('revoked');
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deleteToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repeat local data cleanup on a local-only retry', async () => {
+    let deleteFails = true;
+    const { actions: deps, run } = cleanupActions({
+      deleteToken: mock(async () => {
+        if (deleteFails) throw new Error('SecureStore unavailable');
+      }),
+    });
+    const service = createLogoutService(deps);
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    deleteFails = false;
+    expect(await service.revoke()).toBe('revoked');
+
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(deps.post).toHaveBeenCalledTimes(1);
+    expect(deps.deleteToken).toHaveBeenCalledTimes(2);
+  });
+
+  it('revokes a newer token instead of assuming the pending cleanup still applies', async () => {
+    let stored = 'old-token';
+    let deleteFails = true;
+    const deps = actions({
+      getToken: mock(async () => stored),
+      deleteToken: mock(async () => {
+        if (deleteFails) throw new Error('SecureStore unavailable');
+      }),
+    });
+    const service = createLogoutService(deps);
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    stored = 'new-token';
+    deleteFails = false;
+
+    expect(await service.revoke()).toBe('revoked');
+    expect(deps.post).toHaveBeenCalledTimes(2);
+    expect(deps.post).toHaveBeenLastCalledWith({
+      url: '/auth/logout',
+      headers: { Authorization: 'Bearer new-token' },
+    });
+  });
+
+  it('clears the pending local deletion marker after successful deletion', async () => {
+    let deleteFails = true;
+    const deps = actions({
+      deleteToken: mock(async () => {
+        if (deleteFails) throw new Error('SecureStore unavailable');
+      }),
+    });
+    const service = createLogoutService(deps);
+
+    expect(await service.revoke()).toBe('local-cleanup-failed');
+    deleteFails = false;
+    expect(await service.revoke()).toBe('revoked');
+    // Marker is gone, so this is a full logout again rather than local-only.
+    expect(await service.revoke()).toBe('revoked');
+    expect(deps.post).toHaveBeenCalledTimes(2);
   });
 });

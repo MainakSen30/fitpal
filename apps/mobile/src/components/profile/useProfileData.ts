@@ -93,6 +93,13 @@ export function useProfileLogout() {
         );
         return;
       }
+      if (result === 'local-cleanup-failed') {
+        // The server already revoked the session, so authenticated screens must
+        // stay closed. The gate's cleanup error offers a retry that only repeats
+        // local token deletion.
+        session.localCleanupFailed();
+        return;
+      }
       if (result === 'failed') {
         Alert.alert(
           'Unable to sign out',

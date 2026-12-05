@@ -1,5 +1,6 @@
 import React from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { RotateCcw } from 'lucide-react-native';
 import { StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -26,13 +27,15 @@ const ERROR_COPY: Record<SessionErrorReason, { title: string; message: string }>
   },
   cleanup: {
     title: 'Sign-out needs another try',
-    message: 'We could not clear the saved session on this device. Your account is still protected.',
+    message:
+      'Your session was ended, but we could not clear it from this device. Try again to finish signing out.',
   },
 };
 
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const state = useSessionSnapshot();
   const queryClient = useQueryClient();
+  const router = useRouter();
 
   React.useEffect(() => {
     void session.restore();
@@ -42,6 +45,15 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   React.useEffect(() => {
     if (state.status === 'unauthenticated') queryClient.clear();
   }, [state.status, queryClient]);
+
+  // A cleanup retry can finish a sign-out started from a protected screen, so
+  // leave that screen instead of showing it without an authenticated session.
+  const retry = async () => {
+    const recovered = await session.retry();
+    if (recovered && session.getSnapshot().status === 'unauthenticated') {
+      router.replace('/(auth)/login');
+    }
+  };
 
   const view = resolveSessionGateView(state);
 
@@ -68,7 +80,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
             <PrimaryButton
               title="Try Again"
               icon={<RotateCcw size={16} color="#ffffff" strokeWidth={2} />}
-              onPress={() => void session.retry()}
+              onPress={() => void retry()}
               style={styles.retry}
             />
           </GlassCard>
@@ -89,7 +101,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
             <PrimaryButton
               title="Try Again"
               icon={<RotateCcw size={14} color="#ffffff" strokeWidth={2} />}
-              onPress={() => void session.retry()}
+              onPress={() => void retry()}
               style={styles.bannerRetry}
             />
           </GlassCard>

@@ -106,6 +106,8 @@ export function createSessionController(options: {
   let pendingIdentity: Promise<void> | null = null;
   let pendingIdentityToken: string | null = null;
   let pendingIdentityRevision: number | null = null;
+  /** Server revoked the token and only local SecureStore deletion is outstanding. */
+  let pendingLogoutCleanup = false;
   const listeners = new Set<() => void>();
 
   function publish(next: SessionSnapshot): void {
@@ -214,6 +216,7 @@ export function createSessionController(options: {
   function establish(nextToken: string, user: SessionUser | null = null): boolean {
     if (typeof nextToken !== 'string' || nextToken.length === 0) return false;
     revision += 1;
+    pendingLogoutCleanup = false;
     token = nextToken;
     clearPendingRestore();
     if (user) clearPendingIdentity();
@@ -227,10 +230,38 @@ export function createSessionController(options: {
   /** Logout already revoked and deleted the token; only the in-memory state changes. */
   function logoutCompleted(): void {
     revision += 1;
+    pendingLogoutCleanup = false;
     token = null;
     clearPendingRestore();
     clearPendingIdentity();
     publish(UNAUTHENTICATED);
+  }
+
+  /**
+   * The server already revoked `expectedToken`, so it can never authenticate
+   * again. Drop it from memory synchronously and keep the gate loading until
+   * the logout flow reports whether local SecureStore deletion finished.
+   * Returns false when a newer session has replaced the token.
+   */
+  function remoteRevoked(expectedToken: string): boolean {
+    if (!token || token !== expectedToken) return false;
+    pendingLogoutCleanup = true;
+    revision += 1;
+    token = null;
+    clearPendingRestore();
+    clearPendingIdentity();
+    publish(LOADING);
+    return true;
+  }
+
+  /** Local token deletion failed after the server revoked the session. */
+  function localCleanupFailed(): void {
+    if (!pendingLogoutCleanup) return;
+    pendingLogoutCleanup = false;
+    revision += 1;
+    clearPendingRestore();
+    clearPendingIdentity();
+    publish(failed('cleanup'));
   }
 
   function invalidate(expectedToken?: string): Promise<boolean> {
@@ -242,6 +273,7 @@ export function createSessionController(options: {
     }
 
     const expectedRevision = ++revision;
+    pendingLogoutCleanup = false;
     token = null;
     clearPendingRestore();
     clearPendingIdentity();
@@ -293,6 +325,7 @@ export function createSessionController(options: {
     if (pendingRestore && pendingRestoreRevision === revision) return pendingRestore;
 
     const expectedRevision = ++revision;
+    pendingLogoutCleanup = false;
     clearPendingIdentity();
     publish(LOADING);
 
@@ -376,6 +409,8 @@ export function createSessionController(options: {
     currentToken,
     establish,
     logoutCompleted,
+    remoteRevoked,
+    localCleanupFailed,
     invalidate,
     invalidateToken,
     restore,

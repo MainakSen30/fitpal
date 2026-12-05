@@ -15,6 +15,9 @@ export const profileLogoutService = createLogoutService({
   deleteToken: () => SecureStore.deleteItemAsync(AUTH_TOKEN_KEY),
   post: ({ url, headers }) => publicApi.post(url, undefined, { headers }),
   getUserId: () => resolveAuthenticatedUserId(session.getSnapshot()),
+  onRemoteRevoked: (token) => {
+    session.remoteRevoked(token);
+  },
   cleanup: {
     run: async (userId) => {
       const result = await restTimerLogoutCleanup.clear(userId);
