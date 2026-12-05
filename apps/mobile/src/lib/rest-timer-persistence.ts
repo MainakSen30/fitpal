@@ -62,6 +62,100 @@ export type RestTimerPersistence = {
   }): Promise<RestTimerPersistResult>;
 };
 
+/** Users whose explicit logout is in progress; new writes are refused. */
+const logoutBlockedUsers = new Set<string>();
+
+/** Stops new persistence for a user whose explicit logout is underway. */
+export function beginRestTimerLogout(userId: string): void {
+  logoutBlockedUsers.add(userId);
+}
+
+/** Re-opens persistence when a logout is aborted or a new session hydrates. */
+export function endRestTimerLogout(userId: string): void {
+  logoutBlockedUsers.delete(userId);
+}
+
+export function isRestTimerLogoutBlocked(userId: string): boolean {
+  return logoutBlockedUsers.has(userId);
+}
+
+export type RestTimerLogoutClearResult =
+  | { kind: 'cleared'; revision: number }
+  | { kind: 'skipped' }
+  | {
+      kind: 'failed';
+      reason: 'read' | 'stale' | 'invalid' | 'storage';
+      revision?: number;
+    };
+
+export type RestTimerLogoutCleanup = {
+  clear(userId: string | null | undefined): Promise<RestTimerLogoutClearResult>;
+  release(userId: string): void;
+};
+
+type RevisionFloorSource = {
+  /** Storage controller's highest revision seen for a user, even if it failed. */
+  _getLatestKnownRevision?: (userId: string) => number | null;
+};
+
+/**
+ * Explicit-logout cleanup. Blocks new writes synchronously, forces the shared
+ * storage controller to observe every already-accepted write, then clears with
+ * a revision strictly greater than all of them. Serialization stays in the
+ * storage controller's per-user queue; clear is therefore ordered after every
+ * accepted write.
+ */
+export function createRestTimerLogoutCleanup(
+  options: { storage: Pick<RestTimerStorage, 'read' | 'clear'> & RevisionFloorSource },
+): RestTimerLogoutCleanup {
+  return {
+    async clear(userId) {
+      if (typeof userId !== 'string' || userId.trim().length === 0) {
+        // Never guess a key: no resolved id means no storage mutation at all.
+        return { kind: 'skipped' };
+      }
+
+      // Block synchronously so no transition can be accepted between choosing
+      // the clear revision and deleting the snapshot.
+      beginRestTimerLogout(userId);
+
+      // Force the shared controller to observe the durable revision. Any write
+      // already accepted for this user runs first in the same per-user queue.
+      const read = await options.storage.read(userId);
+      if (read.kind === 'storage-error') {
+        endRestTimerLogout(userId);
+        return { kind: 'failed', reason: 'read' };
+      }
+
+      const durableRevision = read.kind === 'ok' ? read.snapshot.revision : null;
+      const latestKnown = options.storage._getLatestKnownRevision?.(userId) ?? null;
+      const revision = Math.max(durableRevision ?? 0, latestKnown ?? 0) + 1;
+
+      const result = await options.storage.clear(userId, revision);
+      switch (result.kind) {
+        case 'ok':
+          // Stay blocked after the clear. The next authenticated hydration for
+          // this user re-opens writes, so a late outgoing-session transition
+          // cannot recreate the snapshot.
+          return { kind: 'cleared', revision };
+        case 'stale':
+          endRestTimerLogout(userId);
+          return { kind: 'failed', reason: 'stale', revision };
+        case 'invalid':
+          endRestTimerLogout(userId);
+          return { kind: 'failed', reason: 'invalid', revision };
+        case 'storage-error':
+          endRestTimerLogout(userId);
+          return { kind: 'failed', reason: 'storage', revision };
+      }
+    },
+
+    release(userId) {
+      endRestTimerLogout(userId);
+    },
+  };
+}
+
 export function restTimerPersistenceError(
   result: RestTimerPersistResult,
 ): RestTimerPersistenceError | null {
@@ -126,6 +220,10 @@ export function createRestTimerPersistence(options: {
     },
 
     async persist(input) {
+      // Refuse new writes once explicit logout has begun for this user.
+      if (logoutBlockedUsers.has(input.userId)) {
+        return { kind: 'skipped' };
+      }
       if (seededUserId === null || seededUserId !== input.userId) {
         return { kind: 'skipped' };
       }

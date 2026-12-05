@@ -85,6 +85,14 @@ export function useProfileLogout() {
     setBusy(true);
     try {
       const result = await profileLogoutService.revoke();
+      if (result === 'cleanup-failed') {
+        Alert.alert(
+          'Could not sign out',
+          'We could not clear the saved rest timer on this device, so your session was kept. Please try again.',
+          [{ text: 'OK' }],
+        );
+        return;
+      }
       if (result === 'failed') {
         Alert.alert(
           'Unable to sign out',

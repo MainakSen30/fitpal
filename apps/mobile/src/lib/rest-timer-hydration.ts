@@ -34,13 +34,14 @@ export type RestTimerHydrationOutcome =
 function idleOutcome(
   source: 'missing' | 'invalid',
   invalidReason?: RestTimerSnapshotInvalidReason,
+  revision: number | null = null,
 ): RestTimerHydrationOutcome {
   return {
     kind: 'ready',
     source,
     state: createRestTimerState(),
     configuredDurationSeconds: REST_TIMER_DEFAULT_SECONDS,
-    revision: null,
+    revision,
     feedbackPending: false,
     feedbackDeliveryBlocked: false,
     ...(invalidReason ? { invalidReason } : {}),
@@ -116,7 +117,10 @@ export function resolveRestTimerHydration(
 ): RestTimerHydrationOutcome {
   switch (result.kind) {
     case 'missing':
-      return idleOutcome('missing');
+      // After an explicit-logout clear the durable snapshot is gone but the
+      // controller's revision floor must still win, so a same-user re-login
+      // writes above the clear instead of colliding with it.
+      return idleOutcome('missing', undefined, result.latestKnownRevision ?? null);
     case 'ok':
       return restoreSnapshot(result.snapshot, now);
     case 'invalid':

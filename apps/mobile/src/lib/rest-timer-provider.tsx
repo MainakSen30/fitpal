@@ -20,11 +20,14 @@ import {
 } from './rest-timer-hydration';
 import {
   createRestTimerPersistence,
+  endRestTimerLogout,
+  isRestTimerLogoutBlocked,
   restTimerPersistenceError,
   type RestTimerPersistenceError,
 } from './rest-timer-persistence';
 import { useSessionSnapshot } from './session';
-import { createRestTimerStorage, type RestTimerStorage } from './rest-timer-storage';
+import type { RestTimerStorage } from './rest-timer-storage';
+import { restTimerStorage } from './rest-timer-storage-instance';
 import {
   REST_TIMER_DEFAULT_SECONDS,
   adjustRestTimerDuration,
@@ -72,9 +75,10 @@ const TICK_MS_RUNNING = 250;
 
 /**
  * Phase 5.2A: one storage controller for every production provider operation.
- * Phase 5.2B reuses this same instance for transition writes.
+ * Phase 5.2B reuses this same instance for transition writes. Phase 5.4 shares
+ * it with explicit-logout cleanup so clears are ordered after accepted writes.
  */
-export const restTimerStorage = createRestTimerStorage();
+export { restTimerStorage };
 
 type RestTimerHydrationState =
   | { status: 'loading'; userId: string | null }
@@ -178,6 +182,7 @@ export function RestTimerProvider({
           configuredDurationSeconds: configuredDurationRef.current,
         })
         .then((result) => {
+          if (isRestTimerLogoutBlocked(userId)) return;
           if (activeUserIdRef.current !== userId) return;
           updatePersistenceError(restTimerPersistenceError(result));
         });
@@ -205,6 +210,9 @@ export function RestTimerProvider({
           completionFeedbackDelivered: true,
         })
         .then((result) => {
+          // A completion that resolves once logout cleanup has begun must not
+          // vibrate or feedback for the outgoing session.
+          if (isRestTimerLogoutBlocked(userId)) return;
           if (generation !== transitionGenerationRef.current) return;
           if (activeUserIdRef.current !== userId) return;
           if (stateRef.current.status !== 'complete') return;
@@ -346,6 +354,10 @@ export function RestTimerProvider({
       return;
     }
     runHydration(authenticatedUserId);
+    // A fresh authenticated session for this user may persist again. This is
+    // deliberately here (identity effect) rather than in seed() so a
+    // retryHydration during logout cannot re-open writes.
+    endRestTimerLogout(authenticatedUserId);
     return () => {
       hydrationRunRef.current += 1;
       transitionGenerationRef.current += 1;

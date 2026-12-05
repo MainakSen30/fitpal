@@ -52,7 +52,15 @@ export type RestTimerSnapshotInvalidReason =
   | 'user-mismatch';
 
 export type RestTimerSnapshotReadResult =
-  | { kind: 'missing' }
+  | {
+      kind: 'missing';
+      /**
+       * Phase 5.4: highest revision this controller has seen for the user. After
+       * an explicit-logout clear the durable value is gone but this floor keeps
+       * the next same-user session's writes strictly higher.
+       */
+      latestKnownRevision?: number | null;
+    }
   | { kind: 'ok'; snapshot: RestTimerSnapshot }
   | { kind: 'invalid'; reason: RestTimerSnapshotInvalidReason }
   | { kind: 'storage-error'; operation: 'read' | 'delete'; error: unknown };
@@ -525,7 +533,7 @@ export function createRestTimerStorage(
           queue.lastPersistedRevision = null;
           queue.initialized = true;
         }
-        return parsed;
+        return { kind: 'missing', latestKnownRevision: queue.latestKnownRevision };
       }
 
       if (parsed.kind === 'storage-error') return parsed;
@@ -596,7 +604,7 @@ export function createRestTimerStorage(
             queue.lastPersistedRevision = null;
             queue.initialized = true;
           }
-          return currentParsed;
+          return { kind: 'missing', latestKnownRevision: queue.latestKnownRevision };
         }
         if (currentParsed.kind === 'storage-error') {
           return { kind: 'storage-error', operation: 'read', error: currentParsed.error };
