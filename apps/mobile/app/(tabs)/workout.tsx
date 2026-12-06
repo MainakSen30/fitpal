@@ -32,16 +32,16 @@ import {
   selectActiveWorkout,
 } from '../../src/lib/dashboard';
 import {
-  addWorkoutSet,
-  completeWorkout,
   fetchWorkout,
-  updateWorkoutSet,
   workoutErrorMessage,
   workoutKeys,
   workoutProgress,
   workoutSetSummary,
+  type WorkoutDetail,
   type WorkoutExercise,
 } from '../../src/lib/workout';
+import { createDefaultWorkoutMutationCoordinator } from '../../src/lib/workout-mutation-coordinator';
+import { useConnectivity } from '../../src/lib/connectivity';
 import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
 import { logbookKeys } from '../../src/lib/logbook';
 import { useSessionSnapshot } from '../../src/lib/session';
@@ -52,6 +52,13 @@ export default function WorkoutScreen() {
   const queryClient = useQueryClient();
   const restTimer = useRestTimer();
   const sessionState = useSessionSnapshot();
+  const connectivity = useConnectivity();
+  const connectivityRef = React.useRef(connectivity);
+  connectivityRef.current = connectivity;
+  const coordinator = React.useMemo(
+    () => createDefaultWorkoutMutationCoordinator({ getConnectivity: () => connectivityRef.current }),
+    [],
+  );
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
   const [timezone] = useState(deviceTimezone);
@@ -79,18 +86,31 @@ export default function WorkoutScreen() {
   }, [workoutsQuery.refetch, detailQuery.refetch, activeWorkout]);
 
   const setMutation = useMutation({
-    mutationFn: (variables: {
+    mutationFn: async (variables: {
       setId: string;
       completed: boolean;
       exerciseName?: string;
       setNumber?: number;
-    }) =>
-      updateWorkoutSet(activeWorkout?.id as string, variables.setId, {
+    }) => {
+      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
+      const outcome = await coordinator.mutate({
+        type: 'update-set',
+        workoutId: activeWorkout.id,
+        setId: variables.setId,
         completed: variables.completed,
-      }),
-    onSuccess: (_data, variables) => {
+        snapshot: { workout: detail.workout, exercises: detail.exercises },
+      });
+      if (outcome.kind === 'rejected') throw outcome;
+      return outcome;
+    },
+    onSuccess: (outcome, variables) => {
       if (activeWorkout) {
-        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+        queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
+          prev ? { ...prev, workout: outcome.snapshot.workout, exercises: outcome.snapshot.exercises } : prev,
+        );
+        if (outcome.kind === 'server-confirmed') {
+          void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+        }
       }
       if (
         shouldStartRestTimerAfterSetMutation({
@@ -105,29 +125,67 @@ export default function WorkoutScreen() {
         });
       }
     },
-    onError: (error) => Alert.alert('Unable to update set', workoutErrorMessage(error)),
+    onError: (error) => {
+      const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
+        ? (error as { reason?: unknown })
+        : null;
+      const msg = rejected ? String(rejected.reason ?? 'rejected') : workoutErrorMessage(error);
+      Alert.alert('Unable to update set', msg);
+    },
   });
 
   const addSetMutation = useMutation({
-    mutationFn: (exercise: WorkoutExercise) => {
+    mutationFn: async (exercise: WorkoutExercise) => {
+      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
       const last = exercise.sets[exercise.sets.length - 1];
-      return addWorkoutSet(activeWorkout?.id as string, exercise.id, {
+      const outcome = await coordinator.mutate({
+        type: 'add-set',
+        workoutId: activeWorkout.id,
+        workoutExerciseId: exercise.id,
         ...(last?.reps != null ? { reps: last.reps } : {}),
         ...(last?.weightKg != null ? { weightKg: Number(last.weightKg) } : {}),
+        snapshot: { workout: detail.workout, exercises: detail.exercises },
       });
+      if (outcome.kind === 'rejected') throw outcome;
+      return outcome;
     },
-    onSuccess: () => {
+    onSuccess: (outcome) => {
       if (activeWorkout) {
-        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+        queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
+          prev ? { ...prev, workout: outcome.snapshot.workout, exercises: outcome.snapshot.exercises } : prev,
+        );
+        if (outcome.kind === 'server-confirmed') {
+          void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
+        }
       }
     },
-    onError: (error) => Alert.alert('Unable to add set', workoutErrorMessage(error)),
+    onError: (error) => {
+      const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
+        ? (error as { reason?: unknown })
+        : null;
+      const msg = rejected ? String(rejected.reason ?? 'rejected') : workoutErrorMessage(error);
+      Alert.alert('Unable to add set', msg);
+    },
   });
 
   const completeMutation = useMutation({
-    mutationFn: () => completeWorkout(activeWorkout?.id as string),
-    onSuccess: async () => {
+    mutationFn: async () => {
+      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
+      const outcome = await coordinator.mutate({
+        type: 'complete-workout',
+        workoutId: activeWorkout.id,
+        snapshot: { workout: detail.workout, exercises: detail.exercises },
+      });
+      if (outcome.kind === 'rejected') throw outcome;
+      return outcome;
+    },
+    onSuccess: async (outcome) => {
       restTimer.skip();
+      if (activeWorkout) {
+        queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
+          prev ? { ...prev, workout: outcome.snapshot.workout, exercises: outcome.snapshot.exercises } : prev,
+        );
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: dashboardKeys.workouts(userId) }),
         queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(userId) }),
@@ -136,7 +194,13 @@ export default function WorkoutScreen() {
       ]);
       router.replace('/(tabs)');
     },
-    onError: (error) => Alert.alert('Unable to finish workout', workoutErrorMessage(error)),
+    onError: (error) => {
+      const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
+        ? (error as { reason?: unknown })
+        : null;
+      const msg = rejected ? String(rejected.reason ?? 'rejected') : workoutErrorMessage(error);
+      Alert.alert('Unable to finish workout', msg);
+    },
   });
 
   const confirmComplete = () => {

@@ -23,6 +23,8 @@ export type WorkoutDraftOperation =
       workoutId: string;
       setId: string;
       payload: { completed: boolean };
+      /** Stable UUID generated once, never changes across persistence/retries. */
+      clientOpId?: string;
     }
   | {
       type: 'add-set';
@@ -35,6 +37,8 @@ export type WorkoutDraftOperation =
   | {
       type: 'complete-workout';
       workoutId: string;
+      /** Stable UUID generated once, never changes across persistence/retries. */
+      clientOpId?: string;
     };
 
 /**
@@ -209,8 +213,9 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
       if (!isWorkoutSetId(value.setId)) return false;
       if (!isRecord(value.payload)) return false;
       if (typeof value.payload.completed !== 'boolean') return false;
+      if (value.clientOpId !== undefined && !isValidUuid(value.clientOpId)) return false;
       // Check for unknown keys in operation
-      const allowedOp = new Set(['type', 'workoutId', 'setId', 'payload']);
+      const allowedOp = new Set(['type', 'workoutId', 'setId', 'payload', 'clientOpId']);
       if (Object.keys(value).some((k) => !allowedOp.has(k))) return false;
       // Check for unknown keys in payload
       const allowedPayload = new Set(['completed']);
@@ -238,8 +243,9 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
     }
     case 'complete-workout': {
       if (!isValidUuid(value.workoutId)) return false;
+      if (value.clientOpId !== undefined && !isValidUuid(value.clientOpId)) return false;
       // Check for unknown keys
-      const allowedOp = new Set(['type', 'workoutId']);
+      const allowedOp = new Set(['type', 'workoutId', 'clientOpId']);
       if (Object.keys(value).some((k) => !allowedOp.has(k))) return false;
       return true;
     }
