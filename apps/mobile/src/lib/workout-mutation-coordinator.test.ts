@@ -281,7 +281,7 @@ describe('workout mutation coordinator', () => {
     if (res.kind === 'rejected') expect(res.reason).toBe('owner-mismatch');
   });
 
-  it('uses stable clientOpId for add-set sent to server', async () => {
+  it('uses stable clientOpId for add-set sent to server and maps provisional to server id before finalizing', async () => {
     const { deps, api, storage } = makeDeps({ getConnectivity: () => 'online' });
     const c = createWorkoutMutationCoordinator(deps);
     const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, reps: 8, snapshot: snapshot() });
@@ -290,10 +290,15 @@ describe('workout mutation coordinator', () => {
     expect(calls.length).toBe(1);
     const sent = calls[0][2] as { clientOpId?: string };
     expect(typeof sent.clientOpId).toBe('string');
-    // stored op used same id before confirmation (check via generated id pattern)
     expect(sent.clientOpId).toMatch(/^aaaaaaaa-aaaa-4aaa-8aaa-/);
     const read = await storage.read('user-1');
     expect(read.kind).toBe('ok');
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations).toHaveLength(0);
+      const sets = read.document.workoutSnapshot?.exercises[0].sets ?? [];
+      expect(sets.some((s) => s.id === '55555555-5555-4555-8555-555555555555')).toBe(true);
+      expect(sets.some((s) => String(s.id).startsWith('local_set:'))).toBe(false);
+    }
   });
 
   it('concurrent mutations preserve append order and do not corrupt revision', async () => {
@@ -331,6 +336,127 @@ describe('workout mutation coordinator', () => {
     expect(second.kind).toBe('persisted-pending');
     expect((deps.api.completeWorkout as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
     const read = await storage.read('user-1');
-    if (read.kind === 'ok') expect(read.document.pendingOperations.length).toBe(2);
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations.length).toBe(2);
+      expect(read.document.pendingOperations[0].state).toBe('ambiguous');
+    }
+  });
+
+  it('add-set success with missing server id keeps op durable as confirmed_unfinalized (no data loss)', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      api: makeApi({ addWorkoutSet: mock(async () => ({ nope: true } as { id?: string })) as unknown as WorkoutServerApi['addWorkoutSet'] }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, reps: 8, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    expect(read.kind).toBe('ok');
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations).toHaveLength(1);
+      const op = read.document.pendingOperations[0];
+      expect(op.type).toBe('add-set');
+      if (op.type === 'add-set') {
+        expect(op.state).toBe('confirmed_unfinalized');
+        expect(op.clientOpId).toMatch(/^aaaaaaaa-aaaa-4aaa-8aaa-/);
+        const provisional = `local_set:${op.clientOpId}`;
+        expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === provisional)).toBe(true);
+      }
+    }
+  });
+
+  it('add-set success with malformed server id keeps op durable', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      api: makeApi({ addWorkoutSet: mock(async () => ({ id: 'not-a-uuid' })) as unknown as WorkoutServerApi['addWorkoutSet'] }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations[0].state).toBe('confirmed_unfinalized');
+    }
+  });
+
+  it('add-set success with inconsistent workoutExerciseId keeps op durable', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      api: makeApi({ addWorkoutSet: mock(async () => ({ id: '55555555-5555-4555-8555-555555555555', workoutExerciseId: '99999999-9999-4999-8999-999999999999' })) as unknown as WorkoutServerApi['addWorkoutSet'] }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    if (read.kind === 'ok') expect(read.document.pendingOperations[0].state).toBe('confirmed_unfinalized');
+  });
+
+  it('add-set confirmation storage failure does not lose operation', async () => {
+    const base = createInMemoryWorkoutDraftStorage();
+    let writes = 0;
+    const storage = createWorkoutDraftStorage({
+      asyncStorage: {
+        ...base,
+        setItem: async (k: string, v: string) => {
+          writes++;
+          // allow initial persist (1) but fail confirmation persist (2)
+          if (writes >= 2) throw new Error('disk full');
+          return base.setItem(k, v);
+        },
+      },
+    });
+    const { deps } = makeDeps({
+      storage,
+      getConnectivity: () => 'online',
+      api: makeApi({ addWorkoutSet: mock(async () => ({ id: '55555555-5555-4555-8555-555555555555' })) as unknown as WorkoutServerApi['addWorkoutSet'] }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    expect(read.kind).toBe('ok');
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations).toHaveLength(1);
+      // op still present (either original pending or marked confirmed_unfinalized)
+      expect(read.document.pendingOperations[0].type).toBe('add-set');
+    }
+  });
+
+  it('definitive rejection marks op server_rejected and blocks later direct API execution', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      api: makeApi({ updateWorkoutSet: mock(async () => { throw { response: { status: 400 } }; }) as any }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const first = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
+    expect(first.kind).toBe('rejected');
+    if (first.kind === 'rejected') expect(first.reason).toContain('server-rejected');
+    const read = await storage.read('user-1');
+    if (read.kind === 'ok') {
+      expect(read.document.pendingOperations[0].state).toBe('server_rejected');
+    }
+    // now try another op while online - must not bypass
+    (deps.api as unknown as { updateWorkoutSet: unknown; completeWorkout: unknown }).updateWorkoutSet = mock(async () => undefined);
+    (deps.api as unknown as { updateWorkoutSet: unknown; completeWorkout: unknown }).completeWorkout = mock(async () => undefined);
+    const second = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+    expect(second.kind).toBe('persisted-pending');
+    expect((deps.api.completeWorkout as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+  });
+
+  it('confirmed_unfinalized add-set blocks later direct API execution', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      api: makeApi({ addWorkoutSet: mock(async () => ({ nope: true } as { id?: string })) as unknown as WorkoutServerApi['addWorkoutSet'] }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, reps: 8, snapshot: snapshot() });
+    const readMid = await storage.read('user-1');
+    if (readMid.kind === 'ok') expect(readMid.document.pendingOperations[0].state).toBe('confirmed_unfinalized');
+    // fix api to succeed; next op must still not bypass
+    (deps.api as unknown as { addWorkoutSet: (w:string,e:string,d:unknown)=>Promise<unknown>; completeWorkout: unknown }).addWorkoutSet = mock(async () => ({ id: '55555555-5555-4555-8555-555555555555' }));
+    (deps.api as unknown as { addWorkoutSet: unknown; completeWorkout: unknown }).completeWorkout = mock(async () => undefined);
+    const second = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+    expect(second.kind).toBe('persisted-pending');
+    expect((deps.api.completeWorkout as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
   });
 });

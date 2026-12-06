@@ -13,6 +13,23 @@ export type WorkoutDraftStorageLike = {
   removeItem: (key: string) => Promise<void>;
 };
 
+export type WorkoutDraftOperationState =
+  | 'pending'
+  | 'ambiguous'
+  | 'server_rejected'
+  | 'confirmed_unfinalized';
+
+export const WORKOUT_DRAFT_OPERATION_STATES = [
+  'pending',
+  'ambiguous',
+  'server_rejected',
+  'confirmed_unfinalized',
+] as const;
+
+export function isWorkoutDraftOperationState(value: unknown): value is WorkoutDraftOperationState {
+  return typeof value === 'string' && (WORKOUT_DRAFT_OPERATION_STATES as readonly string[]).includes(value);
+}
+
 /**
  * Pending operation types map to actual backend contracts.
  * Phase 2A supports only: set completion toggle, add set, complete workout.
@@ -25,6 +42,14 @@ export type WorkoutDraftOperation =
       payload: { completed: boolean };
       /** Stable UUID generated once, never changes across persistence/retries. */
       clientOpId?: string;
+      /**
+       * Explicit execution state. Missing = 'pending' for backward compat.
+       * - pending: awaiting execution.
+       * - ambiguous: request may have applied; do not blindly resend as fresh.
+       * - server_rejected: definitively rejected; requires explicit resolution.
+       * - confirmed_unfinalized: server accepted but local finalization incomplete.
+       */
+      state?: WorkoutDraftOperationState;
     }
   | {
       type: 'add-set';
@@ -33,12 +58,16 @@ export type WorkoutDraftOperation =
       payload: { reps?: number; weightKg?: number };
       /** Stable UUID generated once, never changes across persistence/retries. */
       clientOpId: string;
+      state?: WorkoutDraftOperationState;
+      /** Server set UUID recorded when known; never fabricated. */
+      serverSetId?: string;
     }
   | {
       type: 'complete-workout';
       workoutId: string;
       /** Stable UUID generated once, never changes across persistence/retries. */
       clientOpId?: string;
+      state?: WorkoutDraftOperationState;
     };
 
 /**
@@ -214,8 +243,9 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
       if (!isRecord(value.payload)) return false;
       if (typeof value.payload.completed !== 'boolean') return false;
       if (value.clientOpId !== undefined && !isValidUuid(value.clientOpId)) return false;
+      if (value.state !== undefined && !isWorkoutDraftOperationState(value.state)) return false;
       // Check for unknown keys in operation
-      const allowedOp = new Set(['type', 'workoutId', 'setId', 'payload', 'clientOpId']);
+      const allowedOp = new Set(['type', 'workoutId', 'setId', 'payload', 'clientOpId', 'state']);
       if (Object.keys(value).some((k) => !allowedOp.has(k))) return false;
       // Check for unknown keys in payload
       const allowedPayload = new Set(['completed']);
@@ -233,8 +263,10 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
       if (value.payload.weightKg !== undefined) {
         if (!isFiniteNumber(value.payload.weightKg)) return false;
       }
+      if (value.state !== undefined && !isWorkoutDraftOperationState(value.state)) return false;
+      if (value.serverSetId !== undefined && !isServerWorkoutSetId(value.serverSetId)) return false;
       // Check for unknown keys in operation
-      const allowedOp = new Set(['type', 'workoutId', 'workoutExerciseId', 'clientOpId', 'payload']);
+      const allowedOp = new Set(['type', 'workoutId', 'workoutExerciseId', 'clientOpId', 'payload', 'state', 'serverSetId']);
       if (Object.keys(value).some((k) => !allowedOp.has(k))) return false;
       // Check for unknown keys in payload
       const allowedPayload = new Set(['reps', 'weightKg']);
@@ -244,8 +276,9 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
     case 'complete-workout': {
       if (!isValidUuid(value.workoutId)) return false;
       if (value.clientOpId !== undefined && !isValidUuid(value.clientOpId)) return false;
+      if (value.state !== undefined && !isWorkoutDraftOperationState(value.state)) return false;
       // Check for unknown keys
-      const allowedOp = new Set(['type', 'workoutId', 'clientOpId']);
+      const allowedOp = new Set(['type', 'workoutId', 'clientOpId', 'state']);
       if (Object.keys(value).some((k) => !allowedOp.has(k))) return false;
       return true;
     }

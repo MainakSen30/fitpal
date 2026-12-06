@@ -7,6 +7,7 @@ import {
   WORKOUT_DRAFT_SCHEMA_VERSION,
   type WorkoutDraftDocument,
   type WorkoutDraftOperation,
+  type WorkoutDraftOperationState,
   type WorkoutDraftStorageController,
 } from './workout-draft-storage';
 import { readLocalDraftOwnerForOfflineScope, resolveLocalDraftAccess } from './workout-draft-owner';
@@ -20,7 +21,7 @@ export type WorkoutMutationType = 'update-set' | 'add-set' | 'complete-workout';
 export type WorkoutMutationOutcome =
   | { kind: 'persisted-pending'; operationId: string; snapshot: WorkoutDraftSnapshot }
   | { kind: 'server-confirmed'; operationId: string; snapshot: WorkoutDraftSnapshot }
-  | { kind: 'rejected'; reason: string; error?: unknown };
+  | { kind: 'rejected'; reason: string; error?: unknown; operationId?: string; snapshot?: WorkoutDraftSnapshot };
 
 export type UpdateSetInput = {
   type: 'update-set';
@@ -225,12 +226,21 @@ async function persistOrReject(
   return { ok: false, reason: 'storage-error', error: res.error };
 }
 
-function hasPendingOps(doc: WorkoutDraftDocument | null): boolean {
+function opState(op: WorkoutDraftOperation): WorkoutDraftOperationState {
+  return op.state ?? 'pending';
+}
+
+function hasBlockingOps(doc: WorkoutDraftDocument | null): boolean {
+  // Any recorded op (pending/ambiguous/rejected/confirmed_unfinalized) blocks direct bypass.
   return (doc?.pendingOperations.length ?? 0) > 0;
 }
 
 function removeOp(ops: WorkoutDraftOperation[], opIndex: number): WorkoutDraftOperation[] {
   return ops.filter((_, i) => i !== opIndex);
+}
+
+function replaceOpAt(ops: WorkoutDraftOperation[], opIndex: number, next: WorkoutDraftOperation): WorkoutDraftOperation[] {
+  return ops.map((op, i) => (i === opIndex ? next : op));
 }
 
 function replaceProvisionalSetIdEverywhere(
@@ -321,7 +331,7 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
       if (!baseSnapshot) return { kind: 'rejected', reason: 'missing-snapshot' };
 
       const connectivity = deps.getConnectivity();
-      const hadPendingBefore = hasPendingOps(existing);
+      const hadBlockingBefore = hasBlockingOps(existing);
       const opId = deps.generateId();
       if (!isUuid(opId)) return { kind: 'rejected', reason: 'invalid-operation-id' };
 
@@ -382,7 +392,7 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
 
       // Decide whether to attempt direct server execution.
       const canSendNow =
-        !hadPendingBefore &&
+        !hadBlockingBefore &&
         !sendingUsers.has(userId) &&
         connectivity === 'online' &&
         (await canAttemptServer(userId));
@@ -408,6 +418,46 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
   }
 
   return { mutate };
+}
+
+async function markOperationState(
+  deps: WorkoutMutationCoordinatorDeps,
+  userId: string,
+  operation: WorkoutDraftOperation,
+  state: WorkoutDraftOperationState,
+  fallbackDoc: WorkoutDraftDocument,
+): Promise<{ snapshot: WorkoutDraftSnapshot }> {
+  const fallback = fallbackDoc.workoutSnapshot;
+  if (!fallback) {
+    // should not happen; caller provides doc with snapshot
+    throw new Error('missing snapshot');
+  }
+  const latest = await deps.storage.read(userId);
+  if (latest.kind !== 'ok') {
+    return { snapshot: fallback };
+  }
+  const current = latest.document;
+  const actualIndex = current.pendingOperations.findIndex((op) => {
+    if (!('clientOpId' in op) || !('clientOpId' in operation)) return false;
+    return op.clientOpId === operation.clientOpId && op.type === operation.type;
+  });
+  if (actualIndex === -1) {
+    return { snapshot: current.workoutSnapshot ?? fallback };
+  }
+  const existing = current.pendingOperations[actualIndex];
+  const nextOp = { ...existing, state } as WorkoutDraftOperation;
+  const nextDoc = buildDocument(
+    userId,
+    nextRevision(current),
+    deps.now(),
+    current.workoutSnapshot ?? fallback,
+    replaceOpAt(current.pendingOperations, actualIndex, nextOp),
+  );
+  const persisted = await persistOrReject(deps.storage, nextDoc);
+  if (!persisted.ok) {
+    return { snapshot: current.workoutSnapshot ?? fallback };
+  }
+  return { snapshot: nextDoc.workoutSnapshot ?? fallback };
 }
 
 async function attemptServerForSingleOp(args: {
@@ -445,22 +495,24 @@ async function attemptServerForSingleOp(args: {
     return await confirmAndRemoveOp(deps, userId, doc, opIndex, operation, null);
   } catch (error) {
     if (isAmbiguousWorkoutApiError(error)) {
-      // Keep the original operation and identity. No retry.
-      const snap = doc.workoutSnapshot;
-      if (!snap) return { kind: 'rejected', reason: 'missing-snapshot' };
-      return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
+      // Keep the original operation and identity. Mark ambiguous (may have applied). No retry.
+      const marked = await markOperationState(deps, userId, operation, 'ambiguous', doc);
+      return { kind: 'persisted-pending', operationId: opId, snapshot: marked.snapshot };
     }
     if (isDefinitiveRejection(error)) {
-      // Server definitively rejected. Do not auto-retry. Keep op durable for Phase 2C/recovery
-      // visibility? For now keep it pending (no silent loss) and report rejection outcome.
-      // The local state was already persisted; removing would require knowing it's safe.
-      // Safer: keep durable op and return rejected with snapshot.
-      return { kind: 'rejected', reason: `server-rejected:${classifyWorkoutApiError(error)}`, error };
+      // Server definitively rejected. Mark explicitly; keep durable (no silent loss), no auto-retry.
+      const marked = await markOperationState(deps, userId, operation, 'server_rejected', doc);
+      return {
+        kind: 'rejected',
+        reason: `server-rejected:${classifyWorkoutApiError(error)}`,
+        error,
+        operationId: opId,
+        snapshot: marked.snapshot,
+      };
     }
-    // Unknown non-ambiguous classification: keep durable.
-    const snap = doc.workoutSnapshot;
-    if (!snap) return { kind: 'rejected', reason: 'missing-snapshot' };
-    return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
+    // Unknown non-ambiguous classification: keep durable as ambiguous (safe default).
+    const marked = await markOperationState(deps, userId, operation, 'ambiguous', doc);
+    return { kind: 'persisted-pending', operationId: opId, snapshot: marked.snapshot };
   }
 }
 
@@ -503,13 +555,32 @@ async function confirmAndRemoveOp(
     const provisionalId = createProvisionalSetId(operation.clientOpId);
     const serverId =
       isRecord(serverResult) && isServerWorkoutSetId(serverResult.id) ? (serverResult.id as string) : null;
-    if (serverId) {
-      const replaced = replaceProvisionalSetIdEverywhere(nextSnapshot, nextOps, provisionalId, serverId);
-      nextSnapshot = replaced.snapshot;
-      nextOps = replaced.ops;
+    const responseExerciseId =
+      isRecord(serverResult) && typeof serverResult.workoutExerciseId === 'string'
+        ? serverResult.workoutExerciseId
+        : null;
+    const responseConsistent =
+      serverId !== null && (responseExerciseId === null || responseExerciseId === operation.workoutExerciseId);
+
+    if (!responseConsistent) {
+      // Server may have accepted, but we cannot safely map provisional->server id.
+      // Keep operation durable with explicit state for Phase 2C reconciliation. Never fabricate.
+      const unresolved: WorkoutDraftOperation = {
+        ...operation,
+        state: 'confirmed_unfinalized',
+        ...(serverId ? { serverSetId: serverId } : {}),
+      };
+      nextOps = replaceOpAt(current.pendingOperations, actualIndex, unresolved);
+      nextSnapshot = cloneSnapshot(base);
+      const nextDoc = buildDocument(userId, nextRevision(current), deps.now(), nextSnapshot, nextOps);
+      const persisted = await persistOrReject(deps.storage, nextDoc);
+      const snap = persisted.ok ? nextSnapshot : (doc.workoutSnapshot ?? nextSnapshot);
+      return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
     }
-    // If serverId missing, keep provisional id in snapshot (no fake server id). Op removed is safe
-    // because add-set is idempotent by clientOpId; Phase 2C reconciliation remains.
+
+    const replaced = replaceProvisionalSetIdEverywhere(nextSnapshot, nextOps, provisionalId, serverId);
+    nextSnapshot = replaced.snapshot;
+    nextOps = replaced.ops;
   }
 
   // For complete-workout, ensure snapshot status reflects completion.
@@ -523,10 +594,25 @@ async function confirmAndRemoveOp(
   const nextDoc = buildDocument(userId, nextRevision(current), deps.now(), nextSnapshot, nextOps);
   const persisted = await persistOrReject(deps.storage, nextDoc);
   if (!persisted.ok) {
-    // Server confirmed but local confirmation persist failed; keep durable info (original op still there).
-    const snap = doc.workoutSnapshot;
-    if (!snap) return { kind: 'rejected', reason: 'missing-snapshot' };
-    return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
+    // Server confirmed but local confirmation persist failed; keep durable info.
+    // For add-set, preserve the known serverSetId so Phase 2C can reconcile without refabrication.
+    if (operation.type === 'add-set') {
+      const serverId =
+        isRecord(serverResult) && isServerWorkoutSetId(serverResult.id) ? (serverResult.id as string) : null;
+      const unresolved: WorkoutDraftOperation = {
+        ...operation,
+        state: 'confirmed_unfinalized',
+        ...(serverId ? { serverSetId: serverId } : {}),
+      };
+      // Re-read not needed: we know current had the op; best-effort mark on current.
+      const fallbackOps = replaceOpAt(current.pendingOperations, actualIndex, unresolved);
+      const fallbackDoc = buildDocument(userId, nextRevision(current), deps.now(), current.workoutSnapshot ?? base, fallbackOps);
+      const marked = await persistOrReject(deps.storage, fallbackDoc);
+      const snap = marked.ok ? (fallbackDoc.workoutSnapshot ?? base) : (doc.workoutSnapshot ?? base);
+      return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
+    }
+    const marked = await markOperationState(deps, userId, operation, 'confirmed_unfinalized', doc);
+    return { kind: 'persisted-pending', operationId: opId, snapshot: marked.snapshot };
   }
   return { kind: 'server-confirmed', operationId: opId, snapshot: nextSnapshot };
 }
