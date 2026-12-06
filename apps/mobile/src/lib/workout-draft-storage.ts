@@ -113,9 +113,44 @@ function isValidUuid(value: unknown): value is string {
   );
 }
 
+export const LOCAL_WORKOUT_SET_ID_PREFIX = 'local_set:';
+
+/** Local-only provisional set id. Never a server UUID, never sent to server set-ID routes. */
+export function isProvisionalSetId(value: unknown): value is string {
+  if (typeof value !== 'string' || !value.startsWith(LOCAL_WORKOUT_SET_ID_PREFIX)) return false;
+  const clientOpId = value.slice(LOCAL_WORKOUT_SET_ID_PREFIX.length);
+  return isValidUuid(clientOpId);
+}
+
+/** Deterministic/stable provisional id derived from the add-set op's clientOpId. */
+export function createProvisionalSetId(clientOpId: string): string {
+  if (!isValidUuid(clientOpId)) throw new Error('clientOpId must be a UUID');
+  return `${LOCAL_WORKOUT_SET_ID_PREFIX}${clientOpId}`;
+}
+
+export function clientOpIdFromProvisionalSetId(setId: string): string | null {
+  if (!isProvisionalSetId(setId)) return null;
+  return setId.slice(LOCAL_WORKOUT_SET_ID_PREFIX.length);
+}
+
+export function isServerWorkoutSetId(value: unknown): value is string {
+  return isValidUuid(value);
+}
+
+/** Guard for future call sites: provisional ids must never hit server set-ID routes. */
+export function assertServerWorkoutSetId(value: unknown): asserts value is string {
+  if (!isValidUuid(value)) {
+    throw new Error('Server workout set id must be a UUID');
+  }
+}
+
+function isWorkoutSetId(value: unknown): value is string {
+  return isValidUuid(value) || isProvisionalSetId(value);
+}
+
 function validateWorkoutSet(value: unknown): value is WorkoutSet {
   if (!isRecord(value)) return false;
-  if (!isValidUuid(value.id)) return false;
+  if (!isWorkoutSetId(value.id)) return false;
   if (!isValidUuid(value.workoutExerciseId)) return false;
   if (!isFiniteNumber(value.setNumber) || !Number.isInteger(value.setNumber) || value.setNumber < 1)
     return false;
@@ -171,7 +206,7 @@ function validateOperation(value: unknown): value is WorkoutDraftOperation {
   switch (value.type) {
     case 'update-set': {
       if (!isValidUuid(value.workoutId)) return false;
-      if (!isValidUuid(value.setId)) return false;
+      if (!isWorkoutSetId(value.setId)) return false;
       if (!isRecord(value.payload)) return false;
       if (typeof value.payload.completed !== 'boolean') return false;
       // Check for unknown keys in operation
@@ -266,8 +301,88 @@ export function validateWorkoutDraftDocument(
   }
 
   if (!Array.isArray(value.pendingOperations)) return { ok: false, reason: 'invalid-shape' };
-  for (const op of value.pendingOperations) {
-    if (!validateOperation(op)) return { ok: false, reason: 'invalid-shape' };
+
+  // Structural checks when snapshot is present
+  if (value.workoutSnapshot !== null) {
+    const snap = value.workoutSnapshot as { workout: Workout; exercises: WorkoutExercise[] };
+    const workoutId = snap.workout.id;
+    // All exercises must belong to workout and have unique ids
+    const exerciseIds = new Set<string>();
+    const allSetIds = new Set<string>();
+    const provisionalSetIds = new Set<string>();
+    for (const ex of snap.exercises) {
+      if (ex.workoutId !== workoutId) return { ok: false, reason: 'invalid-shape' };
+      if (exerciseIds.has(ex.id)) return { ok: false, reason: 'invalid-shape' };
+      exerciseIds.add(ex.id);
+      for (const s of ex.sets) {
+        if (s.workoutExerciseId !== ex.id) return { ok: false, reason: 'invalid-shape' };
+        if (allSetIds.has(s.id)) return { ok: false, reason: 'invalid-shape' };
+        allSetIds.add(s.id);
+        if (isProvisionalSetId(s.id)) provisionalSetIds.add(s.id);
+      }
+    }
+
+    // Validate ops shape and collect add-set provisional ids.
+    const addSetClientOpIds = new Set<string>();
+    const addSetProvisionalIds = new Set<string>();
+    for (const op of value.pendingOperations) {
+      if (!validateOperation(op)) return { ok: false, reason: 'invalid-shape' };
+      const o = op as WorkoutDraftOperation;
+      if (o.workoutId !== workoutId) return { ok: false, reason: 'invalid-shape' };
+      if (o.type === 'add-set') {
+        if (addSetClientOpIds.has(o.clientOpId)) return { ok: false, reason: 'invalid-shape' };
+        addSetClientOpIds.add(o.clientOpId);
+        addSetProvisionalIds.add(createProvisionalSetId(o.clientOpId));
+        const exExists = snap.exercises.some((ex) => ex.id === o.workoutExerciseId);
+        if (!exExists) return { ok: false, reason: 'invalid-shape' };
+      }
+    }
+
+    // Every provisional set in snapshot must have a corresponding pending add-set op.
+    for (const provisionalId of provisionalSetIds) {
+      if (!addSetProvisionalIds.has(provisionalId)) return { ok: false, reason: 'invalid-shape' };
+      const clientOpId = clientOpIdFromProvisionalSetId(provisionalId);
+      if (!clientOpId) return { ok: false, reason: 'invalid-shape' };
+      // The corresponding add-set op must target the same exercise owning this provisional set.
+      const owningExercise = snap.exercises.find((ex) => ex.sets.some((s) => s.id === provisionalId));
+      const addOp = value.pendingOperations.find(
+        (op) =>
+          isRecord(op) &&
+          op.type === 'add-set' &&
+          (op as { clientOpId?: unknown }).clientOpId === clientOpId,
+      ) as { workoutExerciseId?: string } | undefined;
+      if (!owningExercise || !addOp || addOp.workoutExerciseId !== owningExercise.id) {
+        return { ok: false, reason: 'invalid-shape' };
+      }
+    }
+
+    // Validate update/complete ops against snapshot + provisional add-set ops.
+    for (const op of value.pendingOperations) {
+      const o = op as WorkoutDraftOperation;
+      if (o.type === 'update-set') {
+        if (isProvisionalSetId(o.setId)) {
+          // Dependent update must reference a provisional set that exists and has a pending add-set.
+          if (!provisionalSetIds.has(o.setId)) return { ok: false, reason: 'invalid-shape' };
+          if (!addSetProvisionalIds.has(o.setId)) return { ok: false, reason: 'invalid-shape' };
+        } else {
+          const setExists = snap.exercises.some((ex) => ex.sets.some((s) => s.id === o.setId));
+          if (!setExists) return { ok: false, reason: 'invalid-shape' };
+        }
+      }
+      if (o.type === 'complete-workout') {
+        if (o.workoutId !== workoutId) return { ok: false, reason: 'invalid-shape' };
+      }
+    }
+  } else {
+    // No snapshot: validate op shapes. Provisional set IDs in updates are rejected because
+    // correspondence to a provisional set/add-set cannot be proven without a snapshot.
+    for (const op of value.pendingOperations) {
+      if (!validateOperation(op)) return { ok: false, reason: 'invalid-shape' };
+      const o = op as WorkoutDraftOperation;
+      if (o.type === 'update-set' && isProvisionalSetId(o.setId)) {
+        return { ok: false, reason: 'invalid-shape' };
+      }
+    }
   }
 
   const allowed = new Set([
@@ -337,6 +452,8 @@ type QueueState = {
   lastPersistedRevision: number | null;
   /** True once this controller has observed durable state for the user key. */
   initialized: boolean;
+  /** If set, reads/writes are blocked until a successful valid read/overwrite is established. */
+  blockedReason: WorkoutDraftInvalidReason | null;
 };
 
 function createQueueState(): QueueState {
@@ -345,6 +462,7 @@ function createQueueState(): QueueState {
     latestKnownRevision: null,
     lastPersistedRevision: null,
     initialized: false,
+    blockedReason: null,
   };
 }
 
@@ -452,34 +570,31 @@ export function createWorkoutDraftStorage(
       queue.latestKnownRevision = parsed.document.revision;
       queue.lastPersistedRevision = parsed.document.revision;
       queue.initialized = true;
+      queue.blockedReason = null;
       return { kind: 'ok' };
     }
     if (parsed.kind === 'missing') {
       queue.latestKnownRevision = null;
       queue.lastPersistedRevision = null;
       queue.initialized = true;
+      queue.blockedReason = null;
       return { kind: 'ok' };
     }
-    // Unsupported future schema is never overwritten/deleted.
-    if (parsed.reason === 'unsupported-schema') {
-      return { kind: 'invalid', reason: parsed.reason };
-    }
-    // Corrupted/invalid-shape/user-mismatch documents are unsafe and have no
-    // trustworthy revision. Allow mutating operations to replace them; read()
-    // remains the compare-before-delete cleanup path.
+    // Any invalid/corrupt/mismatch/future schema blocks writes; never delete/overwrite.
     queue.latestKnownRevision = null;
     queue.lastPersistedRevision = null;
     queue.initialized = true;
-    return { kind: 'ok' };
+    queue.blockedReason = parsed.reason;
+    return { kind: 'invalid', reason: parsed.reason };
   }
 
   async function read(userId: string): Promise<WorkoutDraftReadResult> {
     if (typeof userId !== 'string' || userId.trim().length === 0) {
       return { kind: 'invalid', reason: 'user-mismatch' };
     }
-    const key = workoutDraftStorageKey(userId);
     return enqueue(userId, async () => {
       const queue = queueFor(userId);
+      const key = workoutDraftStorageKey(userId);
       let raw: string | null;
       try {
         raw = await store.getItem(key);
@@ -499,6 +614,7 @@ export function createWorkoutDraftStorage(
           queue.lastPersistedRevision = parsed.document.revision;
         }
         queue.initialized = true;
+        queue.blockedReason = null;
         return parsed;
       }
 
@@ -508,86 +624,17 @@ export function createWorkoutDraftStorage(
           queue.lastPersistedRevision = null;
           queue.initialized = true;
         }
+        queue.blockedReason = null;
         return { kind: 'missing', latestKnownRevision: queue.latestKnownRevision };
       }
 
       if (parsed.kind === 'storage-error') return parsed;
 
-      // Invalid document cleanup: compare-before-delete, serialized in the same
-      // per-user queue and process key lock as mutations. This prevents races
-      // between controllers in this runtime. AsyncStorage has no CAS primitive, so
-      // external-process writes between compare and delete cannot be ruled out.
-      if (
-        parsed.reason === 'corrupted' ||
-        parsed.reason === 'invalid-shape' ||
-        parsed.reason === 'user-mismatch'
-      ) {
-        let currentRaw: string | null;
-        try {
-          currentRaw = await store.getItem(key);
-        } catch (error) {
-          return { kind: 'storage-error', operation: 'read', error };
-        }
-        if (currentRaw === raw) {
-          try {
-            await store.removeItem(key);
-          } catch (error) {
-            return { kind: 'storage-error', operation: 'remove', error };
-          }
-          const afterDelete = await store.getItem(key).catch(() => null);
-          // If another writer recreated the key between compare/delete (cross-controller
-          // limitation), do not report missing; report observed state.
-          if (afterDelete !== null) {
-            const afterParsed = parseWorkoutDraftDocument(afterDelete, userId);
-            if (afterParsed.kind === 'ok') {
-              queue.latestKnownRevision =
-                queue.latestKnownRevision === null
-                  ? afterParsed.document.revision
-                  : Math.max(queue.latestKnownRevision, afterParsed.document.revision);
-              queue.lastPersistedRevision =
-                queue.lastPersistedRevision === null
-                  ? afterParsed.document.revision
-                  : Math.max(queue.lastPersistedRevision, afterParsed.document.revision);
-              queue.initialized = true;
-              return afterParsed;
-            }
-          }
-          if (!queue.initialized) {
-            queue.latestKnownRevision = null;
-            queue.lastPersistedRevision = null;
-            queue.initialized = true;
-          }
-          return parsed;
-        }
-
-        const currentParsed = parseWorkoutDraftDocument(currentRaw, userId);
-        if (currentParsed.kind === 'ok') {
-          queue.latestKnownRevision =
-            queue.latestKnownRevision === null
-              ? currentParsed.document.revision
-              : Math.max(queue.latestKnownRevision, currentParsed.document.revision);
-          queue.lastPersistedRevision =
-            queue.lastPersistedRevision === null
-              ? currentParsed.document.revision
-              : Math.max(queue.lastPersistedRevision, currentParsed.document.revision);
-          queue.initialized = true;
-          return currentParsed;
-        }
-        if (currentParsed.kind === 'missing') {
-          if (!queue.initialized) {
-            queue.latestKnownRevision = null;
-            queue.lastPersistedRevision = null;
-            queue.initialized = true;
-          }
-          return { kind: 'missing', latestKnownRevision: queue.latestKnownRevision };
-        }
-        if (currentParsed.kind === 'storage-error') {
-          return { kind: 'storage-error', operation: 'read', error: currentParsed.error };
-        }
-        return currentParsed;
-      }
-
-      // Unsupported future schema is non-destructive.
+      // Preserve invalid/corrupt/future/mismatch raw data; never delete/overwrite.
+      queue.latestKnownRevision = null;
+      queue.lastPersistedRevision = null;
+      queue.initialized = true;
+      queue.blockedReason = parsed.reason;
       return parsed;
     });
   }
@@ -600,9 +647,15 @@ export function createWorkoutDraftStorage(
     const userId = validation.document.userId;
     return enqueue(userId, async () => {
       const queue = queueFor(userId);
+      if (queue.blockedReason) {
+        return { kind: 'invalid', reason: queue.blockedReason };
+      }
       const seeded = await seedLatestRevision(userId, queue);
       if (seeded.kind === 'storage-error') return seeded;
-      if (seeded.kind === 'invalid') return seeded;
+      if (seeded.kind === 'invalid') {
+        queue.blockedReason = seeded.reason;
+        return seeded;
+      }
 
       const latest = queue.latestKnownRevision;
       if (latest !== null && validation.document.revision <= latest) {
@@ -620,6 +673,7 @@ export function createWorkoutDraftStorage(
         );
         queue.lastPersistedRevision = validation.document.revision;
         queue.initialized = true;
+        queue.blockedReason = null;
         return { kind: 'ok' };
       } catch (error) {
         return { kind: 'storage-error', operation: 'write', error };

@@ -47,6 +47,10 @@ export async function updateWorkoutSet(
   setId: string,
   data: { completed: boolean },
 ): Promise<void> {
+  // Guard: provisional local set IDs must never be sent to server set routes.
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(setId)) {
+    throw new Error('Workout set id must be a server-issued UUID');
+  }
   await api.patch(`/workouts/${workoutId}/sets/${setId}`, data);
 }
 

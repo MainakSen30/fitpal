@@ -91,23 +91,24 @@ describe('validateWorkoutDraftDocument', () => {
   });
 
   it('accepts valid draft with workout snapshot and pending operations', () => {
+    const ex = baseExercise();
     const doc = baseDraftDocument({
       workoutSnapshot: {
         workout: baseWorkout(),
-        exercises: [baseExercise()],
+        exercises: [ex],
       },
       pendingOperations: [
         {
           type: 'update-set',
           workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-          setId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12',
+          setId: ex.sets[0].id,
           payload: { completed: true },
         },
         {
           type: 'add-set',
           workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a13',
-          payload: { reps: 5, weightKg: 100 },
+          workoutExerciseId: ex.id,
+          payload: { reps: 5 },
           clientOpId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14',
         },
         {
@@ -351,13 +352,14 @@ describe('createWorkoutDraftStorage - read and write', () => {
   it('keeps snapshot and outbox together', async () => {
     const store = createInMemoryWorkoutDraftStorage();
     const storage = createWorkoutDraftStorage({ asyncStorage: store });
+    const ex = baseExercise();
     const doc = baseDraftDocument({
-      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex] },
       pendingOperations: [
         {
           type: 'update-set',
           workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
-          setId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a12',
+          setId: ex.sets[0].id,
           payload: { completed: true },
         },
       ],
@@ -409,38 +411,65 @@ describe('createWorkoutDraftStorage - read and write', () => {
     const store = createInMemoryWorkoutDraftStorage();
     const storage = createWorkoutDraftStorage({ asyncStorage: store });
     const futureDoc = { ...baseDraftDocument(), schemaVersion: 2 };
-
-    await store.setItem(workoutDraftStorageKey('user-1'), JSON.stringify(futureDoc));
+    const raw = JSON.stringify(futureDoc);
+    await store.setItem(workoutDraftStorageKey('user-1'), raw);
 
     const readResult = await storage.read('user-1');
     expect(readResult.kind).toBe('invalid');
     if (readResult.kind === 'invalid') {
       expect(readResult.reason).toBe('unsupported-schema');
     }
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
 
     const writeResult = await storage.write(baseDraftDocument({ revision: 10 }));
     expect(writeResult.kind).toBe('invalid');
     if (writeResult.kind === 'invalid') {
       expect(writeResult.reason).toBe('unsupported-schema');
     }
-
-    // Future schema document remains unchanged
-    const rawAfter = await store.getItem(workoutDraftStorageKey('user-1'));
-    // biome-ignore lint/style/noNonNullAssertion: test verifies future schema is preserved
-    expect(JSON.parse(rawAfter!).schemaVersion).toBe(2);
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
   });
 
-  it('returns explicit error for corrupt data', async () => {
+  it('preserves corrupt raw JSON and blocks writes', async () => {
     const store = createInMemoryWorkoutDraftStorage();
     const storage = createWorkoutDraftStorage({ asyncStorage: store });
-
-    await store.setItem(workoutDraftStorageKey('user-1'), '{invalid json');
+    const raw = '{invalid json';
+    await store.setItem(workoutDraftStorageKey('user-1'), raw);
 
     const result = await storage.read('user-1');
     expect(result.kind).toBe('invalid');
     if (result.kind === 'invalid') {
       expect(result.reason).toBe('corrupted');
     }
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
+
+    const writeResult = await storage.write(baseDraftDocument({ revision: 2 }));
+    expect(writeResult.kind).toBe('invalid');
+    if (writeResult.kind === 'invalid') {
+      expect(writeResult.reason).toBe('corrupted');
+    }
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
+  });
+
+  it('preserves invalid shape data and blocks writes', async () => {
+    const store = createInMemoryWorkoutDraftStorage();
+    const storage = createWorkoutDraftStorage({ asyncStorage: store });
+    const invalidDoc = { ...baseDraftDocument(), revision: 0 };
+    const raw = JSON.stringify(invalidDoc);
+    await store.setItem(workoutDraftStorageKey('user-1'), raw);
+
+    const result = await storage.read('user-1');
+    expect(result.kind).toBe('invalid');
+    if (result.kind === 'invalid') {
+      expect(result.reason).toBe('invalid-shape');
+    }
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
+
+    const writeResult = await storage.write(baseDraftDocument({ revision: 2 }));
+    expect(writeResult.kind).toBe('invalid');
+    if (writeResult.kind === 'invalid') {
+      expect(writeResult.reason).toBe('invalid-shape');
+    }
+    expect(await store.getItem(workoutDraftStorageKey('user-1'))).toBe(raw);
   });
 
   it('returns explicit error for storage failure on read', async () => {
@@ -455,6 +484,36 @@ describe('createWorkoutDraftStorage - read and write', () => {
 
     const result = await storage.read('user-1');
     expect(result.kind).toBe('storage-error');
+  });
+
+  it('blocks writes after storage read failure until valid read succeeds', async () => {
+    const backing = createInMemoryWorkoutDraftStorage();
+    let failReads = true;
+    const flaky: WorkoutDraftStorageLike = {
+      async getItem(key: string) {
+        if (failReads) throw new Error('Storage failure');
+        return backing.getItem(key);
+      },
+      async setItem(key: string, value: string) {
+        return backing.setItem(key, value);
+      },
+      async removeItem(key: string) {
+        return backing.removeItem(key);
+      },
+    };
+    const storage = createWorkoutDraftStorage({ asyncStorage: flaky });
+    const blocked = await storage.read('user-1');
+    expect(blocked.kind).toBe('storage-error');
+
+    const writeDuringFail = await storage.write(baseDraftDocument({ revision: 1 }));
+    expect(writeDuringFail.kind).toBe('storage-error');
+
+    failReads = false;
+    const okRead = await storage.read('user-1');
+    expect(okRead.kind).toBe('missing');
+
+    const writeOk = await storage.write(baseDraftDocument({ revision: 1 }));
+    expect(writeOk.kind).toBe('ok');
   });
 
   it('returns explicit error for storage failure on write', async () => {
@@ -473,6 +532,145 @@ describe('createWorkoutDraftStorage - read and write', () => {
 
     const result = await failingStorage.write(baseDraftDocument());
     expect(result.kind).toBe('storage-error');
+  });
+});
+
+describe('validateWorkoutDraftDocument - structural relationships', () => {
+  it('rejects exercise referencing another workout', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: {
+        workout: baseWorkout({ id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11' }),
+        exercises: [baseExercise({ workoutId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a22' })],
+      },
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects duplicate exercise IDs', () => {
+    const ex = baseExercise();
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex, { ...ex }] },
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects set referencing another exercise', () => {
+    const ex = baseExercise();
+    const doc = baseDraftDocument({
+      workoutSnapshot: {
+        workout: baseWorkout(),
+        exercises: [
+          {
+            ...ex,
+            sets: [{ ...ex.sets[0], workoutExerciseId: 'c0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99' }],
+          },
+        ],
+      },
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects duplicate set IDs within exercise', () => {
+    const ex = baseExercise({
+      sets: [
+        {
+          id: 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31',
+          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+          setNumber: 1,
+          reps: 5,
+          weightKg: '100',
+          completed: false,
+        },
+        {
+          id: 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31',
+          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+          setNumber: 2,
+          reps: 5,
+          weightKg: '100',
+          completed: false,
+        },
+      ],
+    });
+    const doc = baseDraftDocument({ workoutSnapshot: { workout: baseWorkout(), exercises: [ex] } });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects duplicate set ID across different exercises', () => {
+    const sharedSetId = 'd0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31';
+    const ex1 = baseExercise({
+      id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+      workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      sets: [
+        {
+          id: sharedSetId,
+          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+          setNumber: 1,
+          reps: 5,
+          weightKg: '100',
+          completed: false,
+        },
+      ],
+    });
+    const ex2 = baseExercise({
+      id: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+      workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+      sets: [
+        {
+          id: sharedSetId,
+          workoutExerciseId: 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a21',
+          setNumber: 1,
+          reps: 5,
+          weightKg: '100',
+          completed: false,
+        },
+      ],
+    });
+    const doc = baseDraftDocument({ workoutSnapshot: { workout: baseWorkout(), exercises: [ex1, ex2] } });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects update-set referencing foreign/nonexistent set', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        {
+          type: 'update-set',
+          workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+          setId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          payload: { completed: true },
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects add-set referencing foreign/nonexistent exercise', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        {
+          type: 'add-set',
+          workoutId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11',
+          workoutExerciseId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          payload: { reps: 5 },
+          clientOpId: 'e0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14',
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects complete op targeting different workout', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        {
+          type: 'complete-workout',
+          workoutId: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
   });
 });
 
@@ -711,5 +909,206 @@ describe('createWorkoutDraftStorage - _getLatestKnownRevision', () => {
     const storage = createWorkoutDraftStorage({ asyncStorage: store });
     await storage.read('user-1');
     expect(storage._getLatestKnownRevision('user-1')).toBe(3);
+  });
+});
+
+describe('provisional set identity (Phase 2B.2)', () => {
+  it('creates stable deterministic provisional id from clientOpId', async () => {
+    const { createProvisionalSetId, isProvisionalSetId, clientOpIdFromProvisionalSetId } = await import('./workout-draft-storage');
+    const clientOpId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const a = createProvisionalSetId(clientOpId);
+    const b = createProvisionalSetId(clientOpId);
+    expect(a).toBe(b);
+    expect(isProvisionalSetId(a)).toBe(true);
+    expect(clientOpIdFromProvisionalSetId(a)).toBe(clientOpId);
+  });
+
+  it('distinguishes provisional ids from server UUIDs', async () => {
+    const { createProvisionalSetId, isProvisionalSetId, isServerWorkoutSetId, assertServerWorkoutSetId } = await import('./workout-draft-storage');
+    const serverId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31';
+    const provisional = createProvisionalSetId('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14');
+    expect(isServerWorkoutSetId(serverId)).toBe(true);
+    expect(isServerWorkoutSetId(provisional)).toBe(false);
+    expect(isProvisionalSetId(serverId)).toBe(false);
+    expect(isProvisionalSetId(provisional)).toBe(true);
+    expect(() => assertServerWorkoutSetId(provisional)).toThrow();
+    expect(() => assertServerWorkoutSetId(serverId)).not.toThrow();
+  });
+
+  it('distinct offline add-sets get distinct stable provisional ids', async () => {
+    const { createProvisionalSetId } = await import('./workout-draft-storage');
+    const a = createProvisionalSetId('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14');
+    const b = createProvisionalSetId('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a15');
+    expect(a).not.toBe(b);
+  });
+
+  it('provisional set survives serialization/restoration and can be referenced by dependent update', async () => {
+    const { createProvisionalSetId } = await import('./workout-draft-storage');
+    const clientOpId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const provisionalSetId = createProvisionalSetId(clientOpId);
+    const ex = baseExercise({
+      sets: [
+        ...baseExercise().sets,
+        {
+          id: provisionalSetId,
+          workoutExerciseId: baseExercise().id,
+          setNumber: 2,
+          reps: 5,
+          weightKg: '100',
+          completed: false,
+        },
+      ],
+    });
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex] },
+      pendingOperations: [
+        {
+          type: 'add-set',
+          workoutId: baseWorkout().id,
+          workoutExerciseId: ex.id,
+          payload: { reps: 5 },
+          clientOpId,
+        },
+        {
+          type: 'update-set',
+          workoutId: baseWorkout().id,
+          setId: provisionalSetId,
+          payload: { completed: true },
+        },
+      ],
+    });
+    const raw = serializeWorkoutDraftDocument(doc);
+    const parsed = parseWorkoutDraftDocument(raw, 'user-1');
+    expect(parsed.kind).toBe('ok');
+    if (parsed.kind === 'ok') {
+      expect(parsed.document.workoutSnapshot?.exercises[0].sets[1].id).toBe(provisionalSetId);
+      expect(parsed.document.pendingOperations[1]).toEqual({
+        type: 'update-set',
+        workoutId: baseWorkout().id,
+        setId: provisionalSetId,
+        payload: { completed: true },
+      });
+    }
+  });
+
+  it('rejects provisional set without a corresponding pending add-set operation', () => {
+    const provisionalSetId = 'local_set:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const ex = baseExercise({
+      sets: [
+        {
+          id: provisionalSetId,
+          workoutExerciseId: baseExercise().id,
+          setNumber: 1,
+          reps: 5,
+          weightKg: null,
+          completed: false,
+        },
+      ],
+    });
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex] },
+      pendingOperations: [],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects dependent update referencing unknown provisional set', () => {
+    const provisionalSetId = 'local_set:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        {
+          type: 'update-set',
+          workoutId: baseWorkout().id,
+          setId: provisionalSetId,
+          payload: { completed: true },
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects add-set op whose target exercise does not exist in snapshot', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        {
+          type: 'add-set',
+          workoutId: baseWorkout().id,
+          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a99',
+          payload: { reps: 5 },
+          clientOpId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14',
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects provisional set when add-set op targets a different exercise', () => {
+    const clientOpId = 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const provisionalSetId = `local_set:${clientOpId}`;
+    const ex1 = baseExercise();
+    const ex2 = baseExercise({
+      id: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a23',
+      sets: [
+        {
+          id: provisionalSetId,
+          workoutExerciseId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a23',
+          setNumber: 1,
+          reps: 5,
+          weightKg: null,
+          completed: false,
+        },
+      ],
+    });
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex1, ex2] },
+      pendingOperations: [
+        {
+          type: 'add-set',
+          workoutId: baseWorkout().id,
+          workoutExerciseId: ex1.id, // wrong exercise
+          payload: { reps: 5 },
+          clientOpId,
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects duplicate provisional set IDs in snapshot', () => {
+    const provisionalSetId = 'local_set:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    const ex = baseExercise({
+      sets: [
+        { id: provisionalSetId, workoutExerciseId: baseExercise().id, setNumber: 1, reps: null, weightKg: null, completed: false },
+        { id: provisionalSetId, workoutExerciseId: baseExercise().id, setNumber: 2, reps: null, weightKg: null, completed: false },
+      ],
+    });
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [ex] },
+      pendingOperations: [
+        { type: 'add-set', workoutId: baseWorkout().id, workoutExerciseId: ex.id, payload: {}, clientOpId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14' },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
+  it('rejects provisional-id-shaped value that is not a valid local_set UUID', () => {
+    const doc = baseDraftDocument({
+      workoutSnapshot: { workout: baseWorkout(), exercises: [baseExercise()] },
+      pendingOperations: [
+        { type: 'update-set', workoutId: baseWorkout().id, setId: 'local_set:not-a-uuid', payload: { completed: true } },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+});
+
+describe('local identity does not authorize API sync (guard)', () => {
+  it('provisional set id is rejected as a server set id', async () => {
+    const { assertServerWorkoutSetId, isServerWorkoutSetId } = await import('./workout-draft-storage');
+    const provisional = 'local_set:a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14';
+    expect(isServerWorkoutSetId(provisional)).toBe(false);
+    expect(() => assertServerWorkoutSetId(provisional)).toThrow(/server-issued UUID|Server workout set id/);
   });
 });

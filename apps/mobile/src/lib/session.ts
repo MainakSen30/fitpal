@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
 import { API_URL } from './api-url';
 import { AUTH_TOKEN_KEY } from './signup-storage';
+import { recordLocalWorkoutDraftOwner } from './workout-draft-owner';
 
 export type SessionUser = {
   id: string;
@@ -158,6 +159,8 @@ export function createSessionController(options: {
     clearPendingIdentityIfMatches(expectedToken, expectedRevision);
 
     if (result.kind === 'authenticated') {
+      // Record local draft owner only after server-resolved identity. Best-effort; never blocks auth.
+      void recordLocalWorkoutDraftOwner(result.user.id);
       publish(authenticated(result.user));
       return;
     }
@@ -219,7 +222,11 @@ export function createSessionController(options: {
     pendingLogoutCleanup = false;
     token = nextToken;
     clearPendingRestore();
-    if (user) clearPendingIdentity();
+    if (user) {
+      // Server-resolved user provided by caller (login/signup verification). Record owner best-effort.
+      void recordLocalWorkoutDraftOwner(user.id);
+      clearPendingIdentity();
+    }
     publish(authenticated(user));
     if (!user) {
       void startIdentityBootstrap(nextToken, revision);
@@ -372,6 +379,8 @@ export function createSessionController(options: {
         if (expectedRevision !== revision) return;
         clearIfCurrent();
         if (result.kind === 'authenticated') {
+          // Record local draft owner only after server-resolved identity. Best-effort; never blocks auth.
+          void recordLocalWorkoutDraftOwner(result.user.id);
           publish(authenticated(result.user));
           return;
         }
