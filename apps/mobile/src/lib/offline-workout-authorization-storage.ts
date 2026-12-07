@@ -7,53 +7,62 @@ import {
   type OfflineWorkoutAuthorizationCapability,
   type OfflineWorkoutAuthorizationDenialReason,
   type OfflineWorkoutAuthorizationRecord,
-} from './offline-workout-authorization';
+} from "./offline-workout-authorization";
 import {
   parseLocalWorkoutDraftOwner,
   WORKOUT_DRAFT_OWNER_KEY,
   type WorkoutDraftOwnerStorageLike,
-} from './workout-draft-owner';
-import type { WorkoutDraftStorageController } from './workout-draft-storage';
+} from "./workout-draft-owner";
+import type { WorkoutDraftStorageController } from "./workout-draft-storage";
 
 export type OfflineWorkoutAuthSecureStoreLike = {
   getItemAsync: (
     key: string,
-    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
   ) => Promise<string | null>;
   setItemAsync: (
     key: string,
     value: string,
-    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
   ) => Promise<void>;
   deleteItemAsync: (
     key: string,
-    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
   ) => Promise<void>;
 };
 
-export const OFFLINE_WORKOUT_AUTH_PROMPT = 'Unlock your saved workout';
+export const OFFLINE_WORKOUT_AUTH_PROMPT = "Unlock your saved workout";
 
 export type OfflineWorkoutAuthErrorCategory =
-  | 'superseded'
-  | 'missing-record'
-  | 'auth-cancelled-or-rejected'
-  | 'biometric-unavailable'
-  | 'protected-key-invalidated'
-  | 'secure-store-failure'
-  | 'malformed-record'
-  | 'expired-record'
-  | 'clock-rollback'
-  | 'owner-missing'
-  | 'owner-storage-error'
-  | 'draft-missing'
-  | 'draft-corrupt'
-  | 'draft-storage-error'
-  | 'identity-mismatch'
-  | 'workout-mismatch'
-  | 'completed-finalized'
-  | 'ambiguous-draft-workout'
-  | 'invalid-draft'
-  | 'invalid-clock';
+  | "superseded"
+  | "missing-record"
+  | "auth-cancelled-or-rejected"
+  | "biometric-unavailable"
+  | "protected-key-invalidated"
+  | "secure-store-failure"
+  | "malformed-record"
+  | "expired-record"
+  | "clock-rollback"
+  | "owner-missing"
+  | "owner-storage-error"
+  | "draft-missing"
+  | "draft-corrupt"
+  | "draft-storage-error"
+  | "identity-mismatch"
+  | "workout-mismatch"
+  | "completed-finalized"
+  | "ambiguous-draft-workout"
+  | "invalid-draft"
+  | "invalid-clock";
 
 export type OfflineWorkoutAuthResult =
   | {
@@ -67,82 +76,104 @@ export type OfflineWorkoutAuthResult =
 
 export type OfflineWorkoutAuthWriteResult =
   | { ok: true }
-  | { ok: false; reason: 'auth-cancelled-or-rejected' | 'biometric-unavailable' | 'secure-store-failure'; cause?: unknown };
+  | {
+      ok: false;
+      reason:
+        | "auth-cancelled-or-rejected"
+        | "biometric-unavailable"
+        | "secure-store-failure";
+      cause?: unknown;
+    };
 
 export type OfflineWorkoutAuthDeleteResult = OfflineWorkoutAuthWriteResult;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
+  return typeof value === "object" && value !== null;
 }
 
-function classifySecureStoreError(error: unknown): Extract<OfflineWorkoutAuthErrorCategory,
-  'auth-cancelled-or-rejected' | 'biometric-unavailable' | 'protected-key-invalidated' | 'secure-store-failure'> {
-  const message = isRecord(error) && typeof error.message === 'string' ? error.message.toLowerCase() : '';
+function classifySecureStoreError(
+  error: unknown,
+): Extract<
+  OfflineWorkoutAuthErrorCategory,
+  | "auth-cancelled-or-rejected"
+  | "biometric-unavailable"
+  | "protected-key-invalidated"
+  | "secure-store-failure"
+> {
+  const message =
+    isRecord(error) && typeof error.message === "string"
+      ? error.message.toLowerCase()
+      : "";
   // Best-effort classification from platform-native messages. Unknown messages fall back to
   // secure-store-failure so we never misreport an auth outcome as corruption.
   if (
-    message.includes('cancel') ||
-    message.includes('user denied') ||
-    message.includes('user fallback') ||
-    message.includes('not recognized') ||
-    message.includes('authentication failed') ||
-    message.includes('too many attempts') ||
-    message.includes('lockout') ||
-    message.includes('passcode not set') // some platforms report this as auth failure
+    message.includes("cancel") ||
+    message.includes("user denied") ||
+    message.includes("user fallback") ||
+    message.includes("not recognized") ||
+    message.includes("authentication failed") ||
+    message.includes("too many attempts") ||
+    message.includes("lockout") ||
+    message.includes("passcode not set") // some platforms report this as auth failure
   ) {
-    return 'auth-cancelled-or-rejected';
+    return "auth-cancelled-or-rejected";
   }
   if (
-    message.includes('not available') ||
-    message.includes('no biometrics') ||
-    message.includes('not enrolled') ||
-    message.includes('biometry is not available') ||
-    message.includes('unsupported')
+    message.includes("not available") ||
+    message.includes("no biometrics") ||
+    message.includes("not enrolled") ||
+    message.includes("biometry is not available") ||
+    message.includes("unsupported")
   ) {
-    return 'biometric-unavailable';
+    return "biometric-unavailable";
   }
-  if (message.includes('invalidated') || message.includes('key permanently invalidated')) {
-    return 'protected-key-invalidated';
+  if (
+    message.includes("invalidated") ||
+    message.includes("key permanently invalidated")
+  ) {
+    return "protected-key-invalidated";
   }
-  return 'secure-store-failure';
+  return "secure-store-failure";
 }
 
-function mapDenial(reason: OfflineWorkoutAuthorizationDenialReason): OfflineWorkoutAuthErrorCategory {
+function mapDenial(
+  reason: OfflineWorkoutAuthorizationDenialReason,
+): OfflineWorkoutAuthErrorCategory {
   switch (reason) {
-    case 'missing-record':
-      return 'missing-record';
-    case 'corrupted-record':
-    case 'unsupported-schema':
-    case 'invalid-record-shape':
-    case 'invalid-timestamp':
-    case 'invalid-identifier':
-      return 'malformed-record';
-    case 'expired':
-      return 'expired-record';
-    case 'clock-rollback':
-      return 'clock-rollback';
-    case 'invalid-clock':
-      return 'invalid-clock';
-    case 'missing-owner':
-      return 'owner-missing';
-    case 'owner-mismatch':
-    case 'draft-owner-mismatch':
-      return 'identity-mismatch';
-    case 'missing-draft':
-    case 'missing-snapshot':
-      return 'draft-missing';
-    case 'invalid-draft':
-      return 'invalid-draft';
-    case 'completed-finalized':
-      return 'completed-finalized';
-    case 'ambiguous-draft-workout':
-      return 'ambiguous-draft-workout';
-    case 'workout-mismatch':
-      return 'workout-mismatch';
-    case 'opt-in-required':
-    case 'not-server-authenticated':
-    case 'biometrics-unavailable':
-      return 'secure-store-failure';
+    case "missing-record":
+      return "missing-record";
+    case "corrupted-record":
+    case "unsupported-schema":
+    case "invalid-record-shape":
+    case "invalid-timestamp":
+    case "invalid-identifier":
+      return "malformed-record";
+    case "expired":
+      return "expired-record";
+    case "clock-rollback":
+      return "clock-rollback";
+    case "invalid-clock":
+      return "invalid-clock";
+    case "missing-owner":
+      return "owner-missing";
+    case "owner-mismatch":
+    case "draft-owner-mismatch":
+      return "identity-mismatch";
+    case "missing-draft":
+    case "missing-snapshot":
+      return "draft-missing";
+    case "invalid-draft":
+      return "invalid-draft";
+    case "completed-finalized":
+      return "completed-finalized";
+    case "ambiguous-draft-workout":
+      return "ambiguous-draft-workout";
+    case "workout-mismatch":
+      return "workout-mismatch";
+    case "opt-in-required":
+    case "not-server-authenticated":
+    case "biometrics-unavailable":
+      return "secure-store-failure";
   }
 }
 
@@ -197,10 +228,20 @@ export function isValidOfflineWorkoutAuthorizationCapability(
   value: unknown,
   input: { now: number; userId: string; workoutId: string },
 ): value is OfflineWorkoutAuthorizationCapability {
-  if (typeof value !== 'object' || value === null || !issuedCapabilities.has(value)) return false;
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !issuedCapabilities.has(value)
+  )
+    return false;
   const cap = value as OfflineWorkoutAuthorizationCapability;
   if (cap.generation !== authorizationGeneration) return false;
-  if (typeof input.now !== 'number' || !Number.isSafeInteger(input.now) || input.now <= 0) return false;
+  if (
+    typeof input.now !== "number" ||
+    !Number.isSafeInteger(input.now) ||
+    input.now <= 0
+  )
+    return false;
   if (input.now < cap.issuedAt) return false;
   if (input.now >= cap.expiresAt) return false;
   if (cap.userId !== input.userId) return false;
@@ -209,18 +250,21 @@ export function isValidOfflineWorkoutAuthorizationCapability(
 }
 
 /** Invalidates every issued capability (background/logout/account switch/replace/disable). */
-export function invalidateOfflineWorkoutAuthorization(): { status: 'invalidated'; generation: number } {
+export function invalidateOfflineWorkoutAuthorization(): {
+  status: "invalidated";
+  generation: number;
+} {
   authorizationGeneration += 1;
   unlockSequence += 1;
   provisionEpoch += 1;
   provisionSequence += 1;
-  return { status: 'invalidated', generation: authorizationGeneration };
+  return { status: "invalidated", generation: authorizationGeneration };
 }
 
 export type UnlockOfflineWorkoutAuthorizationDeps = {
   secureStore: OfflineWorkoutAuthSecureStoreLike;
   ownerStore: WorkoutDraftOwnerStorageLike;
-  draftStorage: Pick<WorkoutDraftStorageController, 'read'>;
+  draftStorage: Pick<WorkoutDraftStorageController, "read">;
   now: () => number;
   prompt?: string;
 };
@@ -239,16 +283,19 @@ export async function unlockOfflineWorkoutAuthorization(
   // 1. Protected SecureStore read is the provenance boundary.
   let raw: string | null;
   try {
-    raw = await deps.secureStore.getItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, {
-      requireAuthentication: true,
-      authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
-    });
+    raw = await deps.secureStore.getItemAsync(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      {
+        requireAuthentication: true,
+        authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
+      },
+    );
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'superseded' };
+    if (isStale()) return { ok: false, reason: "superseded" };
     return { ok: false, reason: classifySecureStoreError(error), cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'superseded' };
-  if (raw === null) return { ok: false, reason: 'missing-record' };
+  if (isStale()) return { ok: false, reason: "superseded" };
+  if (raw === null) return { ok: false, reason: "missing-record" };
 
   // 2. Parse record. Its userId/workoutId remain untrusted lookup hints until binding passes.
   const parsed = parseOfflineWorkoutAuthorizationRecord(raw);
@@ -260,29 +307,35 @@ export async function unlockOfflineWorkoutAuthorization(
   try {
     ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'superseded' };
-    return { ok: false, reason: 'owner-storage-error', cause: error };
+    if (isStale()) return { ok: false, reason: "superseded" };
+    return { ok: false, reason: "owner-storage-error", cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'superseded' };
+  if (isStale()) return { ok: false, reason: "superseded" };
   const owner = parseLocalWorkoutDraftOwner(ownerRaw);
-  if (!owner) return { ok: false, reason: 'owner-missing' };
+  if (!owner) return { ok: false, reason: "owner-missing" };
 
   // 4. Read draft through trusted storage API using record.userId only as lookup hint.
   // The draft storage validates schema and enforces document.userId === expectedUserId.
-  let draftRead: Awaited<ReturnType<UnlockOfflineWorkoutAuthorizationDeps['draftStorage']['read']>>;
+  let draftRead: Awaited<
+    ReturnType<UnlockOfflineWorkoutAuthorizationDeps["draftStorage"]["read"]>
+  >;
   try {
     draftRead = await deps.draftStorage.read(parsed.record.userId);
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'superseded' };
-    return { ok: false, reason: 'draft-storage-error', cause: error };
+    if (isStale()) return { ok: false, reason: "superseded" };
+    return { ok: false, reason: "draft-storage-error", cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'superseded' };
-  if (draftRead.kind === 'missing') return { ok: false, reason: 'draft-missing' };
-  if (draftRead.kind === 'storage-error') return { ok: false, reason: 'draft-storage-error', cause: draftRead.error };
-  if (draftRead.kind === 'invalid') {
-    if (draftRead.reason === 'user-mismatch') return { ok: false, reason: 'identity-mismatch' };
-    if (draftRead.reason === 'corrupted') return { ok: false, reason: 'draft-corrupt' };
-    return { ok: false, reason: 'invalid-draft' };
+  if (isStale()) return { ok: false, reason: "superseded" };
+  if (draftRead.kind === "missing")
+    return { ok: false, reason: "draft-missing" };
+  if (draftRead.kind === "storage-error")
+    return { ok: false, reason: "draft-storage-error", cause: draftRead.error };
+  if (draftRead.kind === "invalid") {
+    if (draftRead.reason === "user-mismatch")
+      return { ok: false, reason: "identity-mismatch" };
+    if (draftRead.reason === "corrupted")
+      return { ok: false, reason: "draft-corrupt" };
+    return { ok: false, reason: "invalid-draft" };
   }
 
   // 5. Pure evaluation: time, triple identity, workout binding, recovery policy.
@@ -292,10 +345,13 @@ export async function unlockOfflineWorkoutAuthorization(
     draft: draftRead.document,
     now: deps.now(),
   });
-  if (isStale()) return { ok: false, reason: 'superseded' };
-  if (decision.status === 'expired') return { ok: false, reason: 'expired-record' };
-  if (decision.status === 'denied') return { ok: false, reason: mapDenial(decision.reason) };
-  if (decision.status !== 'validated') return { ok: false, reason: 'secure-store-failure' };
+  if (isStale()) return { ok: false, reason: "superseded" };
+  if (decision.status === "expired")
+    return { ok: false, reason: "expired-record" };
+  if (decision.status === "denied")
+    return { ok: false, reason: mapDenial(decision.reason) };
+  if (decision.status !== "validated")
+    return { ok: false, reason: "secure-store-failure" };
 
   // 6. Issue capability only after the protected read and all validation succeeded.
   const capability = issueCapability(decision.record, decision.readOnly);
@@ -318,22 +374,31 @@ async function writeProtectedAuthorizationRecord(
   record: OfflineWorkoutAuthorizationRecord,
 ): Promise<OfflineWorkoutAuthWriteResult> {
   const parsed = parseOfflineWorkoutAuthorizationRecord(JSON.stringify(record));
-  if (!parsed.ok) return { ok: false, reason: 'secure-store-failure' };
+  if (!parsed.ok) return { ok: false, reason: "secure-store-failure" };
   try {
-    await deps.secureStore.setItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(parsed.record), {
-      requireAuthentication: true,
-      authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
-    });
+    await deps.secureStore.setItemAsync(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(parsed.record),
+      {
+        requireAuthentication: true,
+        authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
+      },
+    );
     return { ok: true };
   } catch (error) {
     const c = classifySecureStoreError(error);
-    return { ok: false, reason: c === 'protected-key-invalidated' ? 'secure-store-failure' : c, cause: error };
+    return {
+      ok: false,
+      reason: c === "protected-key-invalidated" ? "secure-store-failure" : c,
+      cause: error,
+    };
   }
 }
 
-async function deleteProtectedAuthorizationRecord(
-  deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
-): Promise<OfflineWorkoutAuthDeleteResult> {
+async function deleteProtectedAuthorizationRecord(deps: {
+  secureStore: OfflineWorkoutAuthSecureStoreLike;
+  prompt?: string;
+}): Promise<OfflineWorkoutAuthDeleteResult> {
   try {
     await deps.secureStore.deleteItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, {
       requireAuthentication: true,
@@ -342,7 +407,11 @@ async function deleteProtectedAuthorizationRecord(
     return { ok: true };
   } catch (error) {
     const c = classifySecureStoreError(error);
-    return { ok: false, reason: c === 'protected-key-invalidated' ? 'secure-store-failure' : c, cause: error };
+    return {
+      ok: false,
+      reason: c === "protected-key-invalidated" ? "secure-store-failure" : c,
+      cause: error,
+    };
   }
 }
 
@@ -351,42 +420,63 @@ async function deleteProtectedAuthorizationRecord(
  * Invalidates first so the capability fails closed even if deletion fails. Never
  * issues authority and always targets the fixed key.
  */
-export function clearOfflineWorkoutAuthorizationRecord(
-  deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
-): Promise<OfflineWorkoutAuthDeleteResult> {
+export function clearOfflineWorkoutAuthorizationRecord(deps: {
+  secureStore: OfflineWorkoutAuthSecureStoreLike;
+  prompt?: string;
+}): Promise<OfflineWorkoutAuthDeleteResult> {
   // In-memory invalidation is immediate; the protected delete may wait behind
   // an in-flight write. A failed delete never becomes a durable success claim.
   invalidateOfflineWorkoutAuthorization();
-  return enqueueProtectedMutation(() => deleteProtectedAuthorizationRecord(deps));
+  return enqueueProtectedMutation(() =>
+    deleteProtectedAuthorizationRecord(deps),
+  );
+}
+
+/**
+ * Zero-argument production unlock for the restricted offline route. It binds the
+ * same trusted wiring as provisioning; capability issuance stays inside
+ * `unlockOfflineWorkoutAuthorization`. It never creates or changes a session.
+ */
+export async function unlockOfflineWorkoutAuthorizationFromStorage(): Promise<OfflineWorkoutAuthResult> {
+  const { createProvisioningDependencies } = await import(
+    "./offline-workout-authorization-production-deps"
+  );
+  const deps = createProvisioningDependencies();
+  return unlockOfflineWorkoutAuthorization({
+    secureStore: deps.secureStore,
+    ownerStore: deps.ownerStore,
+    draftStorage: deps.draftStorage,
+    now: deps.now,
+  });
 }
 
 type ProvisioningSessionLike = {
   getSnapshot: () => {
-    status: 'loading' | 'authenticated' | 'unauthenticated' | 'error';
+    status: "loading" | "authenticated" | "unauthenticated" | "error";
     user: { id: string } | null;
   };
 };
 
 export type OfflineWorkoutProvisioningFailure =
-  | 'opt-in-required'
-  | 'not-server-authenticated'
-  | 'superseded'
-  | 'biometric-check-failed'
-  | 'biometrics-unavailable'
-  | 'owner-missing'
-  | 'owner-storage-error'
-  | 'draft-missing'
-  | 'draft-corrupt'
-  | 'draft-storage-error'
-  | 'identity-mismatch'
-  | 'workout-mismatch'
-  | 'completed-finalized'
-  | 'ambiguous-draft-workout'
-  | 'invalid-draft'
-  | 'invalid-clock'
-  | 'write-failed'
-  | 'write-auth-cancelled'
-  | 'write-biometric-unavailable';
+  | "opt-in-required"
+  | "not-server-authenticated"
+  | "superseded"
+  | "biometric-check-failed"
+  | "biometrics-unavailable"
+  | "owner-missing"
+  | "owner-storage-error"
+  | "draft-missing"
+  | "draft-corrupt"
+  | "draft-storage-error"
+  | "identity-mismatch"
+  | "workout-mismatch"
+  | "completed-finalized"
+  | "ambiguous-draft-workout"
+  | "invalid-draft"
+  | "invalid-clock"
+  | "write-failed"
+  | "write-auth-cancelled"
+  | "write-biometric-unavailable";
 
 export type OfflineWorkoutProvisioningResult =
   | { ok: true; workoutId: string; readOnly: boolean }
@@ -397,7 +487,7 @@ type ProvisioningDependencies = {
   session: ProvisioningSessionLike;
   secureStore: OfflineWorkoutAuthSecureStoreLike;
   ownerStore: WorkoutDraftOwnerStorageLike;
-  draftStorage: Pick<WorkoutDraftStorageController, 'read'>;
+  draftStorage: Pick<WorkoutDraftStorageController, "read">;
   canUseBiometrics: () => boolean;
   now: () => number;
   prompt?: string;
@@ -406,8 +496,9 @@ type ProvisioningDependencies = {
 function currentServerUserId(session: ProvisioningSessionLike): string | null {
   try {
     const snapshot = session.getSnapshot();
-    if (snapshot.status !== 'authenticated' || !snapshot.user) return null;
-    return typeof snapshot.user.id === 'string' && snapshot.user.id.trim().length > 0
+    if (snapshot.status !== "authenticated" || !snapshot.user) return null;
+    return typeof snapshot.user.id === "string" &&
+      snapshot.user.id.trim().length > 0
       ? snapshot.user.id
       : null;
   } catch {
@@ -419,39 +510,39 @@ function mapProvisioningDenial(
   reason: OfflineWorkoutAuthorizationDenialReason,
 ): OfflineWorkoutProvisioningFailure {
   switch (reason) {
-    case 'opt-in-required':
-      return 'opt-in-required';
-    case 'not-server-authenticated':
-      return 'not-server-authenticated';
-    case 'biometrics-unavailable':
-      return 'biometrics-unavailable';
-    case 'missing-owner':
-      return 'owner-missing';
-    case 'owner-mismatch':
-    case 'draft-owner-mismatch':
-      return 'identity-mismatch';
-    case 'missing-draft':
-    case 'missing-snapshot':
-      return 'draft-missing';
-    case 'ambiguous-draft-workout':
-      return 'ambiguous-draft-workout';
-    case 'completed-finalized':
-      return 'completed-finalized';
-    case 'workout-mismatch':
-      return 'workout-mismatch';
-    case 'invalid-draft':
-      return 'invalid-draft';
-    case 'invalid-clock':
-    case 'invalid-timestamp':
-      return 'invalid-clock';
-    case 'invalid-identifier':
-    case 'missing-record':
-    case 'corrupted-record':
-    case 'unsupported-schema':
-    case 'invalid-record-shape':
-    case 'expired':
-    case 'clock-rollback':
-      return 'invalid-draft';
+    case "opt-in-required":
+      return "opt-in-required";
+    case "not-server-authenticated":
+      return "not-server-authenticated";
+    case "biometrics-unavailable":
+      return "biometrics-unavailable";
+    case "missing-owner":
+      return "owner-missing";
+    case "owner-mismatch":
+    case "draft-owner-mismatch":
+      return "identity-mismatch";
+    case "missing-draft":
+    case "missing-snapshot":
+      return "draft-missing";
+    case "ambiguous-draft-workout":
+      return "ambiguous-draft-workout";
+    case "completed-finalized":
+      return "completed-finalized";
+    case "workout-mismatch":
+      return "workout-mismatch";
+    case "invalid-draft":
+      return "invalid-draft";
+    case "invalid-clock":
+    case "invalid-timestamp":
+      return "invalid-clock";
+    case "invalid-identifier":
+    case "missing-record":
+    case "corrupted-record":
+    case "unsupported-schema":
+    case "invalid-record-shape":
+    case "expired":
+    case "clock-rollback":
+      return "invalid-draft";
   }
 }
 
@@ -469,7 +560,7 @@ async function runProvisioningWorkflow(
   epoch: number,
 ): Promise<OfflineWorkoutProvisioningResult> {
   const startUserId = currentServerUserId(deps.session);
-  if (!startUserId) return { ok: false, reason: 'not-server-authenticated' };
+  if (!startUserId) return { ok: false, reason: "not-server-authenticated" };
 
   const isStale = () =>
     seq !== provisionSequence ||
@@ -482,37 +573,51 @@ async function runProvisioningWorkflow(
   try {
     biometricsAvailable = deps.canUseBiometrics() === true;
   } catch {
-    return { ok: false, reason: 'biometric-check-failed' };
+    return { ok: false, reason: "biometric-check-failed" };
   }
-  if (!biometricsAvailable) return { ok: false, reason: 'biometrics-unavailable' };
-  if (isStale()) return { ok: false, reason: 'superseded' };
+  if (!biometricsAvailable)
+    return { ok: false, reason: "biometrics-unavailable" };
+  if (isStale()) return { ok: false, reason: "superseded" };
 
   // Owner: independent trusted read. The record's userId is never used here.
   let ownerRaw: string | null;
   try {
     ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
   } catch {
-    return { ok: false, reason: isStale() ? 'superseded' : 'owner-storage-error' };
+    return {
+      ok: false,
+      reason: isStale() ? "superseded" : "owner-storage-error",
+    };
   }
-  if (isStale()) return { ok: false, reason: 'superseded' };
+  if (isStale()) return { ok: false, reason: "superseded" };
   const owner = parseLocalWorkoutDraftOwner(ownerRaw);
-  if (!owner) return { ok: false, reason: 'owner-missing' };
-  if (owner.userId !== startUserId) return { ok: false, reason: 'identity-mismatch' };
+  if (!owner) return { ok: false, reason: "owner-missing" };
+  if (owner.userId !== startUserId)
+    return { ok: false, reason: "identity-mismatch" };
 
   // Draft: independent trusted read scoped to the server-validated user id.
-  let draftRead: Awaited<ReturnType<ProvisioningDependencies['draftStorage']['read']>>;
+  let draftRead: Awaited<
+    ReturnType<ProvisioningDependencies["draftStorage"]["read"]>
+  >;
   try {
     draftRead = await deps.draftStorage.read(startUserId);
   } catch {
-    return { ok: false, reason: isStale() ? 'superseded' : 'draft-storage-error' };
+    return {
+      ok: false,
+      reason: isStale() ? "superseded" : "draft-storage-error",
+    };
   }
-  if (isStale()) return { ok: false, reason: 'superseded' };
-  if (draftRead.kind === 'missing') return { ok: false, reason: 'draft-missing' };
-  if (draftRead.kind === 'storage-error') return { ok: false, reason: 'draft-storage-error' };
-  if (draftRead.kind === 'invalid') {
-    if (draftRead.reason === 'user-mismatch') return { ok: false, reason: 'identity-mismatch' };
-    if (draftRead.reason === 'corrupted') return { ok: false, reason: 'draft-corrupt' };
-    return { ok: false, reason: 'invalid-draft' };
+  if (isStale()) return { ok: false, reason: "superseded" };
+  if (draftRead.kind === "missing")
+    return { ok: false, reason: "draft-missing" };
+  if (draftRead.kind === "storage-error")
+    return { ok: false, reason: "draft-storage-error" };
+  if (draftRead.kind === "invalid") {
+    if (draftRead.reason === "user-mismatch")
+      return { ok: false, reason: "identity-mismatch" };
+    if (draftRead.reason === "corrupted")
+      return { ok: false, reason: "draft-corrupt" };
+    return { ok: false, reason: "invalid-draft" };
   }
 
   // Pure eligibility + fresh record creation. No draft or record is accepted
@@ -524,7 +629,7 @@ async function runProvisioningWorkflow(
     draft: draftRead.document,
     biometricsAvailable: true,
   });
-  if (eligibility.status !== 'eligible') {
+  if (eligibility.status !== "eligible") {
     return { ok: false, reason: mapProvisioningDenial(eligibility.reason) };
   }
 
@@ -533,7 +638,8 @@ async function runProvisioningWorkflow(
     workoutId: eligibility.workoutId,
     now: deps.now(),
   });
-  if (!created.ok) return { ok: false, reason: mapProvisioningDenial(created.reason) };
+  if (!created.ok)
+    return { ok: false, reason: mapProvisioningDenial(created.reason) };
 
   const writeDeps =
     deps.prompt === undefined
@@ -544,24 +650,31 @@ async function runProvisioningWorkflow(
   // write skips here; an older attempt already writing finishes, and any newer
   // valid attempt runs after it and becomes the final record.
   return enqueueProtectedMutation(async () => {
-    if (isStale()) return { ok: false, reason: 'superseded' };
+    if (isStale()) return { ok: false, reason: "superseded" };
 
-    const written = await writeProtectedAuthorizationRecord(writeDeps, created.record);
+    const written = await writeProtectedAuthorizationRecord(
+      writeDeps,
+      created.record,
+    );
     if (!written.ok) {
-      if (written.reason === 'auth-cancelled-or-rejected') {
-        return { ok: false, reason: 'write-auth-cancelled' };
+      if (written.reason === "auth-cancelled-or-rejected") {
+        return { ok: false, reason: "write-auth-cancelled" };
       }
-      if (written.reason === 'biometric-unavailable') {
-        return { ok: false, reason: 'write-biometric-unavailable' };
+      if (written.reason === "biometric-unavailable") {
+        return { ok: false, reason: "write-biometric-unavailable" };
       }
-      return { ok: false, reason: 'write-failed' };
+      return { ok: false, reason: "write-failed" };
     }
 
     // A session switch or clear during the protected write must never report
     // success. The record may already exist; only a later clear removes it.
-    if (isStale()) return { ok: false, reason: 'superseded' };
+    if (isStale()) return { ok: false, reason: "superseded" };
 
-    return { ok: true, workoutId: eligibility.workoutId, readOnly: eligibility.readOnly };
+    return {
+      ok: true,
+      workoutId: eligibility.workoutId,
+      readOnly: eligibility.readOnly,
+    };
   });
 }
 
@@ -580,7 +693,7 @@ export async function enableOfflineWorkoutAuthorization(): Promise<OfflineWorkou
   // Loaded inside the entry so importing this module never pulls native
   // modules into unrelated callers or tests.
   const { createProvisioningDependencies } = await import(
-    './offline-workout-authorization-production-deps'
+    "./offline-workout-authorization-production-deps"
   );
 
   return runProvisioningWorkflow(createProvisioningDependencies(), seq, epoch);

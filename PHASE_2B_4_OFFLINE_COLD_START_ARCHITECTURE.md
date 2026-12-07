@@ -31,6 +31,7 @@ Where platform documentation could not settle a behavior, it is marked `[U]` rat
 | v2 | 2026-12-07 | Correction pass. Fixed the offline-record key (fixed, not user-scoped); replaced the unverified device-credential fallback claim with verified biometric-only SecureStore behavior; documented the coordinator's owner-only local-persistence gap and added a capability-based boundary; separated product expiry from clock-tamper security; resolved the completed-workout recovery contradiction; added opt-in lifecycle, error taxonomy, race/generation rules, and protected-record deletion/ logout handling; revised the implementation sequence and Phase 2C gates. |
 | v3 | 2026-12-07 | 2B.4.3 implementation notes: sanctioned opt-in provisioning workflow, live-session identity requirement, independent owner/draft reads, biometric availability, typed provisioning outcomes, deterministic replacement, single-flight/supersession, capability never issued during provisioning, Workout-screen opt-in surface, durable-revocation limitation and plan, §12.2 expiry boundary reconciled to the code (`now >= expiresAt`). |
 | v4 | 2026-12-08 | 2B.4.3.2 hardening: one zero-argument production entry (`enableOfflineWorkoutAuthorization`), module-private DI workflow and dependency types, production wiring isolated in a non-caller-controlled module, module-private FIFO queue serializing protected writes and clears with in-queue staleness/identity rechecks, newest-attempt-wins ordering, typed clear failure with immediate in-memory invalidation, export-boundary and deferred-promise race tests. Documented provisioning-sequence / authorization-generation / queue-order distinction and the unchanged durable-revocation limitation. |
+| v5 | 2026-12-08 | 2B.4.4 implementation notes: network-only restricted offline gate view, dedicated `app/offline-workout.tsx` route shell, zero-argument production unlock entry, in-memory capability controller with generation-based late-result rejection, immediate `inactive`/`background` re-lock, no session/token mutation, M1 stale-record caveat carried into route authorization, and the remaining coordinator/container/revocation/device gates. |
 ---
 
 ## 0. Preflight
@@ -323,7 +324,7 @@ Write/refresh the record only when all hold. `[P]`
 7. The entry claims a provisioning sequence synchronously, then rechecks staleness (sequence, epoch, live session user) before persistence and again after the protected write, **inside** the serialized mutation. A session change, a newer attempt, or an invalidation makes the attempt `superseded` and it never reports success.
 8. Exactly one protected write to the fixed key with the existing schema and TTL per successful attempt. An existing record is replaced deterministically by the same single write; no read-modify-write and no expiry extension. A failed or rejected write never reports success and never deletes the prior record. `[P]`
 9. No capability is minted or returned. Capability issuance remains exclusive to `unlockOfflineWorkoutAuthorization`. `[P]`
-10. Protected writes and clears share one module-private FIFO queue. If attempt A is already writing when attempt B starts, B queues behind A and becomes the final stored record; A returns `superseded`, never success. If B fails before writing, A still returns `superseded` and no stale write is revived. An attempt that reaches the queue after a newer attempt succeeded skips its write.
+10. Protected writes and clears share one module-private FIFO queue. If attempt A is already writing when attempt B starts, B queues behind A and becomes the final stored record; A returns `superseded`, never success. If B fails before writing, A still returns `superseded` and no later write is revived. An attempt that reaches the queue after a newer attempt succeeded skips its write. **M1 caveat:** if B fails *after* A's native write has already landed, A's record remains persisted even though both the newer result and A's own result are failures. A failed or `superseded` provisioning result must never be read as "no record exists" (see §9.4).
 11. `clearOfflineWorkoutAuthorizationRecord` invalidates in memory synchronously, then queues its protected delete behind any in-flight write. A provisioning attempt started after the clear queues behind that delete, so the clear cannot delete the newer record. A delete failure is a typed failure and is never reported as durable success.
 
 Three orders are distinct and must not be conflated:
@@ -531,11 +532,21 @@ Do not drop or reorder operations. `[C]` documents preserve order and `hasBlocki
 
 ### 8.2 Route and gate
 
-- Dedicated route `app/offline-workout.tsx`, outside `(tabs)`. `[P]`
-- `SessionGate` gains an `offline-recovery` view only for `error(network)` with a present record. `[P]`
-- Reuse the existing presentation component in `workout.tsx` (the inner block around `:376-500`) and supply persisted-draft data only. `[C]`
-- Exit / "Sign in" drops the capability and returns to the connection error or login. `[P]`
+Implemented in 2B.4.4 (route shell and authorization lifecycle only; no container or mutation controls).
+
+- Dedicated route `app/offline-workout.tsx`, declared in the root `Stack` and outside `(tabs)`. It renders only `OfflineWorkoutScreen`; no tabs, API queries, mutation controls or draft body are mounted. `[P]`
+- Gate view: `SessionGate` renders the restricted offline screen in place of the blocking card only for `status === 'error' && errorReason === 'network'` (`canEnterOfflineRecovery`). `error(server)` (including non-network HTTP failures mapped to server), `storage-read`, `cleanup`, `loading`, `unauthenticated` and token-only `authenticated(user: null)` never offer offline entry. The normal navigator is not mounted while this view is shown, so tabs remain unreachable. `[P]`
+- Entry call graph: `SessionGate` → `OfflineWorkoutScreen` → `createOfflineRecoverySession` → `unlockOfflineWorkoutAuthorizationFromStorage()` (zero-argument production wiring) → `unlockOfflineWorkoutAuthorization()` (sole capability issuer) → protected read + parse + owner draft + triple binding → capability. The screen and controller never import the server session module, never read or write the auth token, and never touch AsyncStorage. `[P]`
+- Capability lifecycle: held only in the screen's in-memory controller. `unlockOfflineWorkoutAuthorization()` reads the protected record and issues the capability; the controller validates it against `Date.now()`, `record.userId` and `workoutId` before publishing `unlocked`. The capability is never persisted, serialized, put in route/query/navigation state or logged. `[P]`
+- Background/inactive: one `AppState` subscription. `inactive` and `background` lock immediately with no grace period and invalidate the adapter generation; resume shows the locked screen and never auto-unlocks. Unmount also locks. A lock while the OS prompt is pending makes the late result fail closed, so it cannot reopen the route. `[P]`
+- Exit / "Try Again": retry re-runs `session.restore()`; success rebuilds the normal tree, and an unauthenticated result follows the existing login redirect. `[P]`
 - Errors are generic; no ids, keys, token fragments or payloads. `[P]`
+
+Separation of concerns:
+
+- The server session remains the only source of authenticated API identity. Offline unlock never calls `session.establish()`, never writes or deletes `AUTH_TOKEN_KEY`, does not change `SessionSnapshot`, and does not treat token presence or the local owner as authentication.
+- Offline authorization is a local, biometric-gated path to one previously provisioned draft. It grants a capability only; it is not a server session and cannot authorize API calls.
+- Route isolation and TypeScript privacy are application-level boundaries, not defenses against arbitrary same-runtime code. `[P]`
 
 ### 8.3 Scenario matrix (revised)
 
@@ -618,9 +629,12 @@ This ensures a protected record cannot remain *usable* after logout merely becau
 | Second `session.restore()` while unlock pending | `restore()` revision change invalidates the unlock generation. `[C]` supports revisions; `[P]` wiring |
 | Connectivity returns during unlock | Abort unlock, invalidate, run `restore()`. `[P]` |
 | Stale async unlock result | Compare generation; never publish `authorized`. `[P]` |
-| Newer provisioning attempt while an older protected write is in flight | Older attempt returns `superseded`; the newer attempt queues behind it and its record is final. `[P]` |
+| Newer provisioning attempt while an older protected write is in flight | Older attempt returns `superseded`; the newer attempt queues behind it and, if its write succeeds, its record is final. If the newer attempt fails after the older write landed, the older protected record can remain; use the protected unlock, never a provisioning result, to decide access. `[P]` |
 | Clear while a protected write is in flight | Invalidate immediately; the delete is queued behind the write; the older attempt returns `superseded`; delete failure is typed, never durable success. `[P]` |
 | Provisioning after clear | Queued after the clear's delete, so the clear cannot remove the newer record. `[P]` |
+| Background/inactive while the restricted route is open | Lock immediately, increment the controller generation and invalidate the capability; resume requires a fresh biometric unlock. `[P]` |
+| Background during a pending biometric prompt | The lock invalidates the adapter generation; a late success is discarded and never reopens the restricted route. `[P]` |
+| Superseded or failed provisioning observed before route entry | Never treated as proof that no record exists; route entry always runs the real protected unlock and triple binding. `[P]` |
 
 The existing session controller already uses revision counters for restore/invalidate/identity (`session.ts:95-430`). `[C]` The offline capability must adopt the same pattern, not a global boolean. `[P]`
 
@@ -739,6 +753,8 @@ Do not invent a secure monotonic solution. None is available with current depend
 - Logout during unlock discards late success. `[P]`
 - Corrupt record/draft never deletes data. `[P]`
 
+2B.4.4 route boundary (implemented): network-only gate entry; all unlock denials pass through fail-closed; capability validation failure/throw denies and invalidates; duplicate unlock is suppressed; background/`inactive` locks immediately; a pending-prompt late success is discarded; an older in-flight unlock cannot overwrite a newer authorized attempt; unmount locks; new files do not import the server session or token storage. Render-level navigation and physical `AppState` behavior remain device/QA checks. `[P]` + `[U]`
+
 ### 13.3 Real-device tests (`[U]`)
 
 - Face ID / Touch ID / fingerprint success, cancel, failure, lockout.
@@ -754,7 +770,7 @@ Do not invent a secure monotonic solution. None is available with current depend
 ### 13.4 Regression
 
 - Online restore, login, signup, logout, Rest Timer unchanged.
-- Existing 625-test suite, typecheck, lint green.
+- Existing mobile test suite, typecheck, lint green.
 - No local data written into `workoutKeys.detail`.
 
 ### 13.5 Acceptance criteria
@@ -804,14 +820,18 @@ Do not invent a secure monotonic solution. None is available with current depend
 - **Risks:** deletion can fail while the protected record survives (see §9.3.1); the card's copy and placement are a smallest-surface choice, not a final settings design; physical-device prompt/overwrite/deletion behavior is still unverified.
 - **Rollback:** remove the card from `workout.tsx`, then delete the entry, wiring module, card and tests; the private writer returns to unused.
 
-### 2B.4.4 — Restricted SessionGate and route
+### 2B.4.4 — Restricted SessionGate and route (implemented)
 
-- **Scope:** `offline-recovery` gate view, `app/offline-workout.tsx`, no API queries.
-- **Files:** `session.ts` (`resolveSessionGateView`), `SessionGate.tsx`, `_layout.tsx`, new route.
-- **Tests:** §13.2 offline/reconnect.
-- **Acceptance:** network-only entry; tabs unreachable; 401/403/5xx do not enter.
-- **Risks:** navigation regressions.
-- **Rollback:** remove view/route.
+- **Scope:** `offline-recovery` gate view, `app/offline-workout.tsx`, `unlockOfflineWorkoutAuthorizationFromStorage()`, in-memory route controller, no API queries, no mutation controls.
+- **Files:** `app/offline-workout.tsx`, `app/_layout.tsx` (route declaration), `src/components/offline/OfflineWorkoutScreen.tsx`, `src/lib/offline-recovery-session.ts` (+ tests), `src/components/SessionGate.tsx` (network-only gate view), `offline-workout-authorization-storage.ts` (zero-argument unlock entry).
+- **Boundary:** entry is only `status === 'error' && errorReason === 'network'`. Server rejection (including 5xx), storage-read failure, cleanup failure, loading, unauthenticated and token-only sessions do not enter. The gate replaces the navigator with the offline screen, so tabs are not mounted. Unlock still requires the protected read, live-draft owner match, draft/user/workout binding and unexpired record; no capability is accepted from route code or route parameters.
+- **Session:** no `session.establish()`, no token read/write, no `SessionSnapshot` change, no API call. Offline access is not a server session.
+- **Lifecycle:** `inactive`/`background` lock immediately and invalidate; `active` never auto-unlocks; pending prompts are generation-invalidated; the listener is removed on unmount.
+- **Tests:** 16 controller/gate tests covering network-only entry, all unlock denials, capability validation/invalidation, success, retry, duplicate-unlock suppression, subscription transitions, background/inactive lock, pending-prompt background race, older-attempt-vs-newer-unlock race, unmount lock, and source-level isolation from `session.ts`/token storage. Full suite: 758 pass / 0 fail; typecheck and Biome lint clean.
+- **Acceptance:** network-only entry; tabs unreachable; 401/403/5xx do not enter; protected unlock is the only authorization; background/inactive re-locks; no session mutation.
+- **Not implemented here:** coordinator capability enforcement (2B.4.5), restricted container/completed read-only UI (2B.4.6), logout/account-switch durable cleanup (2B.4.7), physical-device validation (2B.4.8), replay/sync.
+- **Risks:** physical `AppState`/biometric-prompt interplay is unverified; a protected record can survive a failed or superseded provisioning attempt (M1); durable revocation is still absent.
+- **Rollback:** remove the route declaration/view and zero-argument unlock entry; the provisioning path and normal gate are unchanged.
 
 ### 2B.4.5 — Coordinator-level local authorization enforcement
 
@@ -880,13 +900,18 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 - **No device-credential fallback** with the installed SecureStore API. Devices without biometrics cannot use offline recovery under the recommended design. `[D]` + `[O]`
 - **Deletion semantics are not fully documented** (iOS) and may prompt (Android). Logout must rely on the owner-clear fail-safe, not on deletion success. `[D]` + `[U]`
 - **2B.4.3 revocation is not durable.** If protected deletion fails, a surviving record can be re-read after restart; see §9.3.1 for the proposed epoch/tombstone contract. `[P]` + `[D]`
+- **M1 stale-record persistence (carried into 2B.4.4).** An older provisioning write can land, then a newer attempt can fail; the older attempt returns `superseded` while its protected record remains. Route access never relies on provisioning results and always performs the real protected unlock, but copy or logic must not infer "no record" from a failed/superseded attempt. `[P]`
+- **Restricted-route isolation is application-level.** It keeps tabs and API screens unmounted for this code path; it is not a sandbox against arbitrary same-runtime code. `[P]`
+- **Coordinator enforcement is not implemented yet.** The route shell renders no mutation controls and grants no mutation authority, but the coordinator-level capability check is still 2B.4.5. `[P]`
+- **Full container/read-only UI is not implemented.** 2B.4.4 shows only the unlock/locked shell; completed-draft read-only rendering is 2B.4.6. `[P]`
+- **Physical lifecycle behavior is unverified.** Whether an OS biometric sheet emits `inactive` and how resume behaves must be validated on iOS/Android; tests cover the controller contract only. `[U]`
 - **Draft is plaintext in AsyncStorage.** Encryption is a separate decision. `[C]` + `[O]`
 - **Platform variance** must be tested on physical iOS/Android; simulators do not enforce biometric retrieval. `[D]`
 - **Web is unsupported.** `[D]`
 - **Single active workout** by design. `[C]`
 - **No merge semantics** until Phase 2C. `[C]`
 - **Owner-record write race after login** already exists; offline provisioning must not amplify it. `[C]`
-- **No implementation or device validation** has occurred in this phase.
+- **No physical-device validation** has occurred in 2B.4.4; the route/controller logic is source- and test-verified only.
 
 ---
 

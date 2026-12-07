@@ -1,8 +1,8 @@
-import { Stack, type ErrorBoundaryProps } from 'expo-router';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useState } from 'react';
-import { SessionGate } from '../src/components/SessionGate';
-import { ErrorFallback } from '../src/components/ui/ErrorFallback';
+import { Stack, type ErrorBoundaryProps } from "expo-router";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+import { SessionGate } from "../src/components/SessionGate";
+import { ErrorFallback } from "../src/components/ui/ErrorFallback";
 
 // Expo Router renders this when anything below the root layout throws during
 // render, instead of leaving the user on a blank screen.
@@ -19,7 +19,7 @@ export default function RootLayout() {
         <Stack
           screenOptions={{
             headerShown: false,
-            animation: 'fade_from_bottom',
+            animation: "fade_from_bottom",
             animationDuration: 280,
           }}
         >
@@ -39,6 +39,7 @@ export default function RootLayout() {
           <Stack.Screen name="profile/diet" />
           <Stack.Screen name="profile/preferences" />
           <Stack.Screen name="profile/security" />
+          <Stack.Screen name="offline-workout" />
         </Stack>
       </SessionGate>
     </QueryClientProvider>
