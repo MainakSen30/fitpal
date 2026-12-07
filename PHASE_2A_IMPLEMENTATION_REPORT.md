@@ -66,103 +66,26 @@ M bun.lock
 
 ### New Files Created
 
-#### `/apps/mobile/src/lib/workout-draft-storage.ts` (688 lines)
-**Purpose:** User-scoped workout draft persistence foundation
+#### `/apps/mobile/src/lib/workout-draft-storage.ts`
+**Purpose:** User-scoped workout draft persistence foundation (Phase 2A; corrected in 2A.1)
 
-**Components:**
-- **Storage interface:** `WorkoutDraftStorageLike` - Testable AsyncStorage-like interface
-- **Document schema:** Versioned JSON structure with:
-  - Schema version (v1)
-  - User ID (explicit ownership)
-  - Monotonic revision number
-  - Timestamp
-  - Workout snapshot (reuses existing `Workout`, `WorkoutExercise`, `WorkoutSet` types)
-  - Ordered pending operations array
-- **Operation types:** Three supported operations mapping to actual backend contracts:
-  - `update-set`: PATCH `/workouts/:id/sets/:setId` with `{ completed: boolean }`
-  - `add-set`: POST `/workouts/:id/sets` with stable UUID `clientOpId`
-  - `complete-workout`: POST `/workouts/:id/complete`
-- **Validation:** Strict validation of all fields including:
-  - UUID format validation for all IDs (workout, exercise, set, operation IDs)
-  - Schema version checking (preserves unsupported future versions)
-  - User ID matching
-  - Workout snapshot structure
-  - Operation payload correctness
-- **Storage controller:** Per-user serialized operations with:
-  - Monotonic revision guarantees
-  - Write ordering within same user
-  - Independent writes across different users
-  - Stale revision rejection
-  - Process-wide key locking
-  - In-memory and durable revision tracking
+**Key behaviors (2A.1):**
+- Never auto-deletes/auto-overwrites invalid, corrupt, mismatched, unsupported schema, or failed-read states.
+- Returns explicit read results (`invalid` reasons: `corrupted`, `invalid-shape`, `user-mismatch`, `unsupported-schema`; `storage-error` for read/remove failures).
+- Write admission is blocked after an invalid/unsupported/failed-read state is observed for a user key within the controller queue (until a successful valid read establishes state) to prevent overwriting preserved raw data.
+- Structural validation (when snapshot exists): workout id consistency, unique exercise ids, exercise→workout ownership, unique set ids per exercise, set→exercise ownership; pending ops must target the same workout and reference existing exercises/sets in the snapshot.
 
-**Key design decisions:**
-- One document per user: `fitpal.workout-draft.v1.<encoded-user-id>`
-- No automatic cleanup on logout (preserves pending work)
-- User isolation enforced at storage key level
-- Explicit error types for all failure modes
-- In-memory storage adapter for testing
+#### `/apps/mobile/src/lib/workout-draft-storage.test.ts`
+**Purpose:** Deterministic tests for storage behavior (expanded in 2A.1).
 
-#### `/apps/mobile/src/lib/workout-draft-storage.test.ts` (685 lines)
-**Purpose:** Comprehensive deterministic test suite
+### Files Modified (Phase 2A.1)
 
-**Test coverage (46 tests, 91 expect calls, 100% pass rate):**
+- `apps/mobile/src/lib/workout-draft-storage.ts` — removed destructive cleanup on invalid reads; added write blocking (`blockedReason`); strengthened structural validation.
+- `apps/mobile/src/lib/workout-draft-storage.test.ts` — added preservation/write-block tests and structural relationship tests (see §7).
+- `PHASE_2A_IMPLEMENTATION_REPORT.md` — clarified logout policy and added 2A.1 correction note.
 
-**Document validation (13 tests):**
-- Valid empty draft
-- Valid draft with snapshot and operations
-- Correct schema version acceptance
-- Invalid schema version rejection
-- Unsupported future schema version preservation
-- Invalid revision, timestamp, user ID rejection
-- Workout snapshot validation
-- Malformed clientOpId rejection
-- Unsupported operation type rejection
-- Incomplete operation payload rejection
-
-**Persistence (10 tests):**
-- Read missing document
-- Write then read document
-- Update existing document
-- Ordered operation preservation
-- Snapshot and outbox kept together
-- Separate storage per user
-- User mismatch detection
-- Future schema preservation without overwrite
-- Explicit corruption errors
-- Storage failure error handling
-
-**Write ordering (5 tests):**
-- Same-user serialization
-- Cross-user independence
-- Stale revision rejection
-- Failed write recovery
-- Older queued write prevention
-
-**Clear operations (3 tests):**
-- Successful clear
-- Stale revision rejection on clear
-- Clear missing document with higher revision
-
-**Logout policy (4 tests):**
-- Storage operates without active session
-- Document survives logout/login boundary
-- Cross-user isolation
-- No automatic cleanup
-
-**Test approach:**
-- Deterministic (no sleeps or race conditions)
-- In-memory storage for speed
-- Tests use proper UUIDs for all identifiers
-- Validates against actual API contracts
-
-### Files Modified
-
-#### `apps/mobile/package.json`
-**Change:** AsyncStorage dependency already present (no changes in this phase)
-
-#### `bun.lock`
-**Change:** Lockfile already updated for AsyncStorage (no changes in this phase)
+#### `apps/mobile/package.json`, `bun.lock`
+**Change:** No changes in Phase 2A.1 (AsyncStorage already present).
 
 ---
 
@@ -242,44 +165,37 @@ No parallel workout domain model was created. Operation payloads exactly match b
 - Reading or writing requires explicit `userId` parameter
 - Storage layer validates embedded `userId` matches requested user
 - Cross-user reads return `missing` (no data exposure)
-- Malformed user-mismatch documents (data corruption) return `invalid` error
+- Malformed user-mismatch documents return `invalid` error (reason `user-mismatch`)
 
 **Session independence:**
 - Storage operations do not import or depend on session state
 - No token or authentication state checked during storage access
 - User ID is passed explicitly to all storage functions
+- The storage layer itself does not depend on an active session token.
 
 **Validation guarantees:**
 - Document's embedded `userId` must match requested user
 - Mismatch results in `invalid` error with `user-mismatch` reason
-- Future schema versions are preserved (never overwritten)
-- Corrupted documents return explicit errors
+- Future schema versions are preserved (never overwritten/deleted)
+- Corrupted/invalid documents return explicit errors and are preserved
 
-### Logout-Preservation Behavior
+### Logout-Preservation Behavior (locked policy)
 
-**Phase 2A policy (storage foundation only):**
+- Pending workout drafts survive explicit logout.
+- Same-user re-login can recover the user's locally stored draft (via storage APIs; SessionGate/offline access flows are future work).
+- A different authenticated user cannot read or replay another user's draft (separate keys + validation).
+- SessionGate integration and offline access remain future work (out of scope for 2A/2A.1).
 
-✓ **Preserved:**
-- Workout draft persists across explicit logout
-- Pending operations remain intact
-- Document survives app restart
-- Same user can log back in and recover pending work
+**Safety guarantees (2A.1):**
+- Storage never deletes or overwrites invalid/corrupt/mismatched/unsupported-schema raw data automatically.
+- Writes are blocked after an observed invalid/future/storage-error read state until a fresh valid read establishes state (controller guard), preventing accidental overwrite of preserved bytes.
+- Pending operations are not replayed by this layer; any replay remains future work and must require a matching authenticated session.
 
-✗ **Not implemented in this phase:**
-- No automatic cleanup on logout
-- No integration with `createRestTimerLogoutCleanup`
-- No changes to SessionGate or auth flows
-- No automatic operation replay
-- No network detection or reconnect listeners
+### Phase 2A.1 correction note
 
-**Design rationale:**
-This phase establishes the durable storage contract. The next phase will integrate with session lifecycle, operation replay, and logout cleanup. Separating these concerns keeps the storage layer testable and prevents premature coupling with authentication flows.
-
-**Safety guarantees:**
-- Storage never loads a document for missing/unresolved user ID
-- Storage never exposes one user's draft while another is authenticated
-- Storage never deletes another user's document on account switch
-- Pending operations never replayed until authenticated session has matching `session.user.id`
+- Removed destructive read-time cleanup (`removeItem`) for invalid/corrupt/mismatch documents in the controller path; raw values are preserved.
+- Added `blockedReason` write admission guard: invalid/future/failed-read states block writes for that user key until a successful valid read occurs.
+- Added structural relationship validation (workout identity, exercise/set ownership/uniqueness, op targets) when a snapshot is present.
 
 ---
 
