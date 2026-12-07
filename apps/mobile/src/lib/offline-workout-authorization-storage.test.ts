@@ -3,13 +3,13 @@ import { beforeEach, describe, expect, it } from 'bun:test';
 import {
   OFFLINE_WORKOUT_AUTH_PROMPT,
   _resetOfflineWorkoutAuthorizationAdapterForTests,
-  deleteOfflineWorkoutAuthorizationRecord,
+  clearOfflineWorkoutAuthorizationRecord,
   invalidateOfflineWorkoutAuthorization,
   isValidOfflineWorkoutAuthorizationCapability,
   unlockOfflineWorkoutAuthorization,
-  writeOfflineWorkoutAuthorizationRecord,
   type OfflineWorkoutAuthSecureStoreLike,
 } from './offline-workout-authorization-storage';
+import * as adapter from './offline-workout-authorization-storage';
 import { OFFLINE_WORKOUT_AUTH_STORAGE_KEY } from './offline-workout-authorization';
 import {
   OFFLINE_WORKOUT_AUTH_TTL_MS,
@@ -88,6 +88,16 @@ function draftDoc(options: { userId?: string; status?: 'in_progress' | 'complete
   };
 }
 
+type Deferred = { promise: Promise<void>; resolve: () => void };
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
 type SecureState = {
   values: Map<string, string>;
   getCalls: Array<{ key: string; options?: unknown }>;
@@ -96,7 +106,8 @@ type SecureState = {
   failGet?: unknown;
   failSet?: unknown;
   failDelete?: unknown;
-  delayGetMs?: number;
+  getEntered?: Deferred;
+  getGate?: Deferred;
 };
 
 function makeSecureStore(initial: Record<string, string> = {}): { store: OfflineWorkoutAuthSecureStoreLike; state: SecureState } {
@@ -109,7 +120,8 @@ function makeSecureStore(initial: Record<string, string> = {}): { store: Offline
   const store: OfflineWorkoutAuthSecureStoreLike = {
     async getItemAsync(key, options) {
       state.getCalls.push({ key, options });
-      if (state.delayGetMs) await new Promise((r) => setTimeout(r, state.delayGetMs));
+      state.getEntered?.resolve();
+      if (state.getGate) await state.getGate.promise;
       if (state.failGet !== undefined) throw state.failGet;
       return state.values.get(key) ?? null;
     },
@@ -127,30 +139,47 @@ function makeSecureStore(initial: Record<string, string> = {}): { store: Offline
   return { store, state };
 }
 
-function makeOwnerStore(initial: Record<string, string> = {}): { store: WorkoutDraftOwnerStorageLike; values: Map<string, string>; failGet?: unknown } {
-  const values = new Map(Object.entries(initial));
-  const ref = { failGet: undefined as unknown };
+type OwnerState = {
+  values: Map<string, string>;
+  failGet?: unknown;
+  getEntered?: Deferred;
+  getGate?: Deferred;
+};
+
+function makeOwnerStore(initial: Record<string, string> = {}): {
+  store: WorkoutDraftOwnerStorageLike;
+  values: Map<string, string>;
+  state: OwnerState;
+} {
+  const state: OwnerState = { values: new Map(Object.entries(initial)) };
   const store: WorkoutDraftOwnerStorageLike = {
     async getItemAsync(key) {
-      if (ref.failGet !== undefined) throw ref.failGet;
-      return values.get(key) ?? null;
+      state.getEntered?.resolve();
+      if (state.getGate) await state.getGate.promise;
+      if (state.failGet !== undefined) throw state.failGet;
+      return state.values.get(key) ?? null;
     },
     async setItemAsync(key, value) {
-      values.set(key, value);
+      state.values.set(key, value);
     },
     async deleteItemAsync(key) {
-      values.delete(key);
+      state.values.delete(key);
     },
   };
-  return Object.assign({ store, values }, ref);
+  return { store, values: state.values, state };
 }
 
-function makeDraftStorage(result: WorkoutDraftReadResult | Error): Pick<WorkoutDraftStorageController, 'read'> & { calls: string[] } {
+function makeDraftStorage(
+  result: WorkoutDraftReadResult | Error,
+  controls: { entered?: Deferred; gate?: Deferred } = {},
+): Pick<WorkoutDraftStorageController, 'read'> & { calls: string[] } {
   const calls: string[] = [];
   return {
     calls,
     async read(userId: string) {
       calls.push(userId);
+      controls.entered?.resolve();
+      if (controls.gate) await controls.gate.promise;
       if (result instanceof Error) throw result;
       return result;
     },
@@ -353,61 +382,156 @@ describe('capability validation / invalidation / races', () => {
     expect(isValidOfflineWorkoutAuthorizationCapability(r3.capability, { now: NOW, userId: USER, workoutId: WORKOUT_ID })).toBe(true);
   });
 
-  it('a late async unlock does not revive an invalidated generation', async () => {
+  it('reports a distinct superseded outcome when invalidated during the protected read', async () => {
     const { deps, state } = validSetup();
-    state.delayGetMs = 30;
+    const entered = deferred();
+    const gate = deferred();
+    state.getEntered = entered;
+    state.getGate = gate;
+
     const pending = unlockOfflineWorkoutAuthorization(deps);
+    await entered.promise;
     invalidateOfflineWorkoutAuthorization();
-    const result = await pending;
-    expect(result.ok).toBe(false);
+    gate.resolve();
+
+    expect(await pending).toEqual({ ok: false, reason: 'superseded' });
   });
 
-  it('a late async unlock does not override a newer successful unlock', async () => {
-    const slow = validSetup();
-    slow.state.delayGetMs = 40;
-    const p1 = unlockOfflineWorkoutAuthorization(slow.deps);
+  it('reports a distinct superseded outcome when invalidated during the owner read', async () => {
+    const { deps, owner } = validSetup();
+    const entered = deferred();
+    const gate = deferred();
+    owner.state.getEntered = entered;
+    owner.state.getGate = gate;
 
-    const fast = validSetup();
-    const r2 = await unlockOfflineWorkoutAuthorization(fast.deps);
+    const pending = unlockOfflineWorkoutAuthorization(deps);
+    await entered.promise;
+    invalidateOfflineWorkoutAuthorization();
+    gate.resolve();
+
+    expect(await pending).toEqual({ ok: false, reason: 'superseded' });
+  });
+
+  it('reports a distinct superseded outcome when invalidated during the draft read', async () => {
+    const { deps } = validSetup();
+    const entered = deferred();
+    const gate = deferred();
+    const draft = makeDraftStorage({ kind: 'ok', document: draftDoc() }, { entered, gate });
+
+    const pending = unlockOfflineWorkoutAuthorization({ ...deps, draftStorage: draft });
+    await entered.promise;
+    invalidateOfflineWorkoutAuthorization();
+    gate.resolve();
+
+    expect(await pending).toEqual({ ok: false, reason: 'superseded' });
+  });
+
+  it('a newer unlock supersedes an older in-flight unlock before it completes', async () => {
+    const older = validSetup();
+    const olderEntered = deferred();
+    const olderGate = deferred();
+    older.state.getEntered = olderEntered;
+    older.state.getGate = olderGate;
+
+    const p1 = unlockOfflineWorkoutAuthorization(older.deps);
+    await olderEntered.promise;
+
+    const newer = validSetup();
+    const newerEntered = deferred();
+    const newerGate = deferred();
+    newer.state.getEntered = newerEntered;
+    newer.state.getGate = newerGate;
+    const p2 = unlockOfflineWorkoutAuthorization(newer.deps);
+    await newerEntered.promise;
+
+    olderGate.resolve();
+    expect(await p1).toEqual({ ok: false, reason: 'superseded' });
+
+    newerGate.resolve();
+    expect((await p2).ok).toBe(true);
+  });
+
+  it('an older unlock completing after a newer successful unlock stays superseded', async () => {
+    const older = validSetup();
+    const olderEntered = deferred();
+    const olderGate = deferred();
+    older.state.getEntered = olderEntered;
+    older.state.getGate = olderGate;
+    const p1 = unlockOfflineWorkoutAuthorization(older.deps);
+    await olderEntered.promise;
+
+    const newer = validSetup();
+    const r2 = await unlockOfflineWorkoutAuthorization(newer.deps);
     expect(r2.ok).toBe(true);
 
-    const r1 = await p1;
-    expect(r1.ok).toBe(false);
+    olderGate.resolve();
+    expect(await p1).toEqual({ ok: false, reason: 'superseded' });
     if (!r2.ok) return;
     expect(isValidOfflineWorkoutAuthorizationCapability(r2.capability, { now: NOW, userId: USER, workoutId: WORKOUT_ID })).toBe(true);
   });
+
+  it('a newer unlock failure does not let an older in-flight unlock issue a capability', async () => {
+    const older = validSetup();
+    const olderEntered = deferred();
+    const olderGate = deferred();
+    older.state.getEntered = olderEntered;
+    older.state.getGate = olderGate;
+    const p1 = unlockOfflineWorkoutAuthorization(older.deps);
+    await olderEntered.promise;
+
+    const empty = makeSecureStore();
+    const r2 = await unlockOfflineWorkoutAuthorization({ ...older.deps, secureStore: empty.store });
+    expect(r2).toEqual({ ok: false, reason: 'missing-record' });
+
+    olderGate.resolve();
+    expect(await p1).toEqual({ ok: false, reason: 'superseded' });
+  });
 });
 
-describe('write/delete primitives', () => {
-  it('writes and deletes using protected options', async () => {
-    const secure = makeSecureStore();
-    const rec = record();
-    const w = await writeOfflineWorkoutAuthorizationRecord({ secureStore: secure.store }, rec);
-    expect(w).toEqual({ ok: true });
-    expect(secure.state.setCalls[0]).toEqual({
-      key: OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
-      value: JSON.stringify(rec),
-      options: { requireAuthentication: true, authenticationPrompt: OFFLINE_WORKOUT_AUTH_PROMPT },
-    });
+describe('lifecycle clear', () => {
+  it('does not export a raw protected-record writer', () => {
+    expect('writeOfflineWorkoutAuthorizationRecord' in adapter).toBe(false);
+  });
 
-    const d = await deleteOfflineWorkoutAuthorizationRecord({ secureStore: secure.store });
+  it('invalidates the current capability and deletes the fixed key with protected options', async () => {
+    const { deps } = validSetup();
+    const unlocked = await unlockOfflineWorkoutAuthorization(deps);
+    expect(unlocked.ok).toBe(true);
+    if (!unlocked.ok) return;
+
+    const secure = makeSecureStore({ [OFFLINE_WORKOUT_AUTH_STORAGE_KEY]: 'stored' });
+    const d = await clearOfflineWorkoutAuthorizationRecord({ secureStore: secure.store });
     expect(d).toEqual({ ok: true });
     expect(secure.state.deleteCalls[0]).toEqual({
       key: OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
       options: { requireAuthentication: true, authenticationPrompt: OFFLINE_WORKOUT_AUTH_PROMPT },
     });
+    expect(
+      isValidOfflineWorkoutAuthorizationCapability(unlocked.capability, {
+        now: NOW,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+      }),
+    ).toBe(false);
   });
 
-  it('classifies write/delete auth failures', async () => {
-    const secure = makeSecureStore();
-    secure.state.failSet = new Error('User canceled the operation.');
-    const w = await writeOfflineWorkoutAuthorizationRecord({ secureStore: secure.store }, record());
-    expect(w.ok).toBe(false);
-    if (!w.ok) expect(w.reason).toBe('auth-cancelled-or-rejected');
+  it('invalidates even when protected deletion fails and preserves typed errors', async () => {
+    const { deps } = validSetup();
+    const unlocked = await unlockOfflineWorkoutAuthorization(deps);
+    expect(unlocked.ok).toBe(true);
+    if (!unlocked.ok) return;
 
+    const secure = makeSecureStore();
     secure.state.failDelete = new Error('Biometry is not available');
-    const d = await deleteOfflineWorkoutAuthorizationRecord({ secureStore: secure.store });
+    const d = await clearOfflineWorkoutAuthorizationRecord({ secureStore: secure.store });
     expect(d.ok).toBe(false);
     if (!d.ok) expect(d.reason).toBe('biometric-unavailable');
+    expect(
+      isValidOfflineWorkoutAuthorizationCapability(unlocked.capability, {
+        now: NOW,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+      }),
+    ).toBe(false);
   });
 });

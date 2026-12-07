@@ -32,12 +32,8 @@ export type OfflineWorkoutAuthSecureStoreLike = {
 
 export const OFFLINE_WORKOUT_AUTH_PROMPT = 'Unlock your saved workout';
 
-const PROTECTED_READ_OPTIONS = {
-  requireAuthentication: true,
-  authenticationPrompt: OFFLINE_WORKOUT_AUTH_PROMPT,
-} as const;
-
 export type OfflineWorkoutAuthErrorCategory =
+  | 'superseded'
   | 'missing-record'
   | 'auth-cancelled-or-rejected'
   | 'biometric-unavailable'
@@ -223,10 +219,10 @@ export async function unlockOfflineWorkoutAuthorization(
       authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
     });
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'secure-store-failure', cause: error };
+    if (isStale()) return { ok: false, reason: 'superseded' };
     return { ok: false, reason: classifySecureStoreError(error), cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (isStale()) return { ok: false, reason: 'superseded' };
   if (raw === null) return { ok: false, reason: 'missing-record' };
 
   // 2. Parse record. Its userId/workoutId remain untrusted lookup hints until binding passes.
@@ -239,10 +235,10 @@ export async function unlockOfflineWorkoutAuthorization(
   try {
     ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'owner-storage-error', cause: error };
+    if (isStale()) return { ok: false, reason: 'superseded' };
     return { ok: false, reason: 'owner-storage-error', cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (isStale()) return { ok: false, reason: 'superseded' };
   const owner = parseLocalWorkoutDraftOwner(ownerRaw);
   if (!owner) return { ok: false, reason: 'owner-missing' };
 
@@ -252,10 +248,10 @@ export async function unlockOfflineWorkoutAuthorization(
   try {
     draftRead = await deps.draftStorage.read(parsed.record.userId);
   } catch (error) {
-    if (isStale()) return { ok: false, reason: 'draft-storage-error', cause: error };
+    if (isStale()) return { ok: false, reason: 'superseded' };
     return { ok: false, reason: 'draft-storage-error', cause: error };
   }
-  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (isStale()) return { ok: false, reason: 'superseded' };
   if (draftRead.kind === 'missing') return { ok: false, reason: 'draft-missing' };
   if (draftRead.kind === 'storage-error') return { ok: false, reason: 'draft-storage-error', cause: draftRead.error };
   if (draftRead.kind === 'invalid') {
@@ -271,7 +267,7 @@ export async function unlockOfflineWorkoutAuthorization(
     draft: draftRead.document,
     now: deps.now(),
   });
-  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (isStale()) return { ok: false, reason: 'superseded' };
   if (decision.status === 'expired') return { ok: false, reason: 'expired-record' };
   if (decision.status === 'denied') return { ok: false, reason: mapDenial(decision.reason) };
   if (decision.status !== 'validated') return { ok: false, reason: 'secure-store-failure' };
@@ -287,8 +283,12 @@ export async function unlockOfflineWorkoutAuthorization(
   };
 }
 
-/** Protected write primitive for future provisioning (2B.4.3). Not a workflow. */
-export async function writeOfflineWorkoutAuthorizationRecord(
+/**
+ * Module-private protected write. Deliberately not exported: 2B.4.3 provisioning
+ * must run opt-in, server-identity, owner/draft binding and biometric gates before
+ * it can reach this. No caller may persist a caller-constructed record directly.
+ */
+async function writeProtectedAuthorizationRecord(
   deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
   record: OfflineWorkoutAuthorizationRecord,
 ): Promise<OfflineWorkoutAuthWriteResult> {
@@ -306,8 +306,7 @@ export async function writeOfflineWorkoutAuthorizationRecord(
   }
 }
 
-/** Protected delete primitive for future lifecycle/logout (2B.4.3/2B.4.7). Not wired. */
-export async function deleteOfflineWorkoutAuthorizationRecord(
+async function deleteProtectedAuthorizationRecord(
   deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
 ): Promise<OfflineWorkoutAuthDeleteResult> {
   try {
@@ -320,6 +319,18 @@ export async function deleteOfflineWorkoutAuthorizationRecord(
     const c = classifySecureStoreError(error);
     return { ok: false, reason: c === 'protected-key-invalidated' ? 'secure-store-failure' : c, cause: error };
   }
+}
+
+/**
+ * Narrow lifecycle clear for logout / account switch / explicit disablement.
+ * Invalidates first so the capability fails closed even if deletion fails. Never
+ * issues authority and always targets the fixed key.
+ */
+export async function clearOfflineWorkoutAuthorizationRecord(
+  deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
+): Promise<OfflineWorkoutAuthDeleteResult> {
+  invalidateOfflineWorkoutAuthorization();
+  return deleteProtectedAuthorizationRecord(deps);
 }
 
 /**
