@@ -16,6 +16,12 @@ export type OfflineWorkoutAuthorizationRecord = Readonly<{
   expiresAt: number;
 }>;
 
+/**
+ * Shape of a future capability. Intentionally NOT constructible/issuable by this
+ * pure-model module. Issuance is deferred to the protected storage adapter
+ * (Phase 2B.4.2), which will own the module-private registry and the only
+ * unlock -> issue path after a biometric-protected SecureStore read.
+ */
 export type OfflineWorkoutAuthorizationCapability = Readonly<{
   userId: string;
   workoutId: string;
@@ -60,7 +66,7 @@ export type OfflineWorkoutAuthorizationLifecycle =
   | { status: 'none' }
   | { status: 'eligible' }
   | { status: 'issued'; record: OfflineWorkoutAuthorizationRecord }
-  | { status: 'validated'; capability: OfflineWorkoutAuthorizationCapability }
+  | { status: 'validated'; record: OfflineWorkoutAuthorizationRecord; workoutId: string; readOnly: boolean }
   | { status: 'expired'; record: OfflineWorkoutAuthorizationRecord }
   | { status: 'invalidated' }
   | { status: 'denied'; reason: OfflineWorkoutAuthorizationDenialReason };
@@ -145,14 +151,17 @@ export function parseOfflineWorkoutAuthorizationRecord(
   };
 }
 
-/** `now` must be injected; this model never reads the device clock. */
+/**
+ * `now` must be injected; this model never reads the device clock.
+ * Expiry is exclusive at the boundary: `now >= expiresAt` is expired.
+ */
 export function validateOfflineWorkoutAuthorizationTime(
   record: OfflineWorkoutAuthorizationRecord,
   now: number,
 ): { ok: true } | { ok: false; reason: Extract<OfflineWorkoutAuthorizationDenialReason, 'expired' | 'clock-rollback' | 'invalid-clock'> } {
   if (!isSafeTimestamp(now)) return { ok: false, reason: 'invalid-clock' };
   if (now < record.issuedAt) return { ok: false, reason: 'clock-rollback' };
-  if (now > record.expiresAt) return { ok: false, reason: 'expired' };
+  if (now >= record.expiresAt) return { ok: false, reason: 'expired' };
   return { ok: true };
 }
 
@@ -336,63 +345,18 @@ export function provisionOfflineWorkoutAuthorization(
   return { status: 'issued', record: created.record };
 }
 
-// Module-private runtime registry. A structurally identical object is not a capability.
-// Limitation: this is an in-process identity check, not a cryptographic boundary. Code in
-// the same JS runtime can still call authorizeOfflineWorkout(); the WeakSet only stops a
-// caller from fabricating a trusted capability from a copied shape. Generation is
-// process-global because the product allows exactly one active offline authorization.
-const issuedCapabilities = new WeakSet<object>();
-let authorizationGeneration = 0;
-
-function issueCapability(
-  record: OfflineWorkoutAuthorizationRecord,
-  readOnly: boolean,
-): OfflineWorkoutAuthorizationCapability {
-  // Issuing supersedes any older capability.
-  authorizationGeneration += 1;
-  const capability = Object.freeze({
-    userId: record.userId,
-    workoutId: record.workoutId,
-    issuedAt: record.issuedAt,
-    expiresAt: record.expiresAt,
-    generation: authorizationGeneration,
-    readOnly,
-  });
-  issuedCapabilities.add(capability);
-  return capability;
-}
-
-/** Runtime trust check only; does NOT imply the capability is still valid. */
-export function isOfflineWorkoutAuthorizationCapability(
-  value: unknown,
-): value is OfflineWorkoutAuthorizationCapability {
-  return typeof value === 'object' && value !== null && issuedCapabilities.has(value);
-}
-
-/** Trust + current generation + injected clock window. */
-export function isValidOfflineWorkoutAuthorizationCapability(
-  value: unknown,
-  now: number,
-): value is OfflineWorkoutAuthorizationCapability {
-  if (!isOfflineWorkoutAuthorizationCapability(value)) return false;
-  if (!isSafeTimestamp(now)) return false;
-  if (value.generation !== authorizationGeneration) return false;
-  if (now < value.issuedAt) return false;
-  if (now > value.expiresAt) return false;
-  return true;
-}
-
-/** Invalidates every issued capability. Used by background, logout and account switch. */
-export function invalidateOfflineWorkoutAuthorization(): { status: 'invalidated' } {
-  authorizationGeneration += 1;
-  return { status: 'invalidated' };
-}
-
 /**
- * The single minting entry point. Requires a strictly valid stored record plus
- * the owner/draft triple match. Nothing here creates a session or API authority.
+ * Pure evaluation. This validates record integrity, time, owner/draft/workout
+ * binding and recovery policy, but it NEVER mints a capability and NEVER proves
+ * protected-read provenance. A caller can pass valid-looking JSON here; that
+ * does not mean the record was read via the biometric-protected SecureStore path.
+ *
+ * Trusted capability issuance is deferred to Phase 2B.4.2: the protected storage
+ * adapter will own the WeakSet registry, generation counter and the only
+ * unlock -> evaluate -> issue path. No public function in this module mints or
+ * registers a capability.
  */
-export function authorizeOfflineWorkout(input: {
+export function evaluateOfflineWorkoutAuthorization(input: {
   rawRecord: unknown;
   ownerUserId: string | null | undefined;
   draft: unknown;
@@ -414,5 +378,10 @@ export function authorizeOfflineWorkout(input: {
   });
   if (!binding.ok) return { status: 'denied', reason: binding.reason };
 
-  return { status: 'validated', capability: issueCapability(parsed.record, binding.readOnly) };
+  return {
+    status: 'validated',
+    record: parsed.record,
+    workoutId: binding.workoutId,
+    readOnly: binding.readOnly,
+  };
 }

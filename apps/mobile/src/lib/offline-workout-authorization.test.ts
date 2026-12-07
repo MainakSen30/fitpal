@@ -4,12 +4,9 @@ import {
   OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION,
   OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
   OFFLINE_WORKOUT_AUTH_TTL_MS,
-  authorizeOfflineWorkout,
   checkOfflineWorkoutProvisioningEligibility,
   createOfflineWorkoutAuthorizationRecord,
-  invalidateOfflineWorkoutAuthorization,
-  isOfflineWorkoutAuthorizationCapability,
-  isValidOfflineWorkoutAuthorizationCapability,
+  evaluateOfflineWorkoutAuthorization,
   parseOfflineWorkoutAuthorizationRecord,
   provisionOfflineWorkoutAuthorization,
   resolveOfflineWorkoutRecovery,
@@ -131,11 +128,13 @@ function draft(
   };
 }
 
-function validated(decision: OfflineWorkoutAuthorizationLifecycle): OfflineWorkoutAuthorizationCapability {
+function validated(
+  decision: OfflineWorkoutAuthorizationLifecycle,
+): { record: OfflineWorkoutAuthorizationRecord; workoutId: string; readOnly: boolean } {
   if (decision.status !== 'validated') {
     throw new Error(`expected validated, got ${decision.status}`);
   }
-  return decision.capability;
+  return { record: decision.record, workoutId: decision.workoutId, readOnly: decision.readOnly };
 }
 
 function denied(decision: OfflineWorkoutAuthorizationLifecycle): OfflineWorkoutAuthorizationDenialReason {
@@ -145,7 +144,7 @@ function denied(decision: OfflineWorkoutAuthorizationLifecycle): OfflineWorkoutA
   return decision.reason;
 }
 
-function authorize(
+function evaluate(
   overrides: Partial<{
     rawRecord: unknown;
     ownerUserId: string | null | undefined;
@@ -153,7 +152,7 @@ function authorize(
     now: number;
   }> = {},
 ): OfflineWorkoutAuthorizationLifecycle {
-  return authorizeOfflineWorkout({
+  return evaluateOfflineWorkoutAuthorization({
     rawRecord: raw(validRecord()),
     ownerUserId: USER,
     draft: draft(),
@@ -262,12 +261,13 @@ describe('parseOfflineWorkoutAuthorizationRecord', () => {
 describe('validateOfflineWorkoutAuthorizationTime', () => {
   const record = validRecord();
 
-  it('accepts the issue instant and the inclusive expiry boundary', () => {
+  it('accepts the issue instant and rejects at and after expiry (exclusive boundary)', () => {
     expect(validateOfflineWorkoutAuthorizationTime(record, NOW)).toEqual({ ok: true });
-    expect(validateOfflineWorkoutAuthorizationTime(record, record.expiresAt)).toEqual({ ok: true });
-  });
-
-  it('expires one millisecond after the boundary', () => {
+    expect(validateOfflineWorkoutAuthorizationTime(record, record.expiresAt - 1)).toEqual({ ok: true });
+    expect(validateOfflineWorkoutAuthorizationTime(record, record.expiresAt)).toEqual({
+      ok: false,
+      reason: 'expired',
+    });
     expect(validateOfflineWorkoutAuthorizationTime(record, record.expiresAt + 1)).toEqual({
       ok: false,
       reason: 'expired',
@@ -552,160 +552,144 @@ describe('provisionOfflineWorkoutAuthorization', () => {
   });
 });
 
-describe('authorizeOfflineWorkout', () => {
-  it('validates a matching in-progress draft and issues a mutable capability', () => {
-    const decision = authorize();
-    expect(decision.status).toBe('validated');
-    const capability = validated(decision);
-    expect(capability.userId).toBe(USER);
-    expect(capability.workoutId).toBe(WORKOUT_ID);
-    expect(capability.readOnly).toBe(false);
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, NOW)).toBe(true);
+describe('evaluateOfflineWorkoutAuthorization (pure evaluation, no issuance)', () => {
+  it('validates a matching in-progress draft and returns the bound decision (no capability minted)', () => {
+    const decision = evaluate();
+    const v = validated(decision);
+    expect(v.record).toEqual(validRecord());
+    expect(v.workoutId).toBe(WORKOUT_ID);
+    expect(v.readOnly).toBe(false);
+    expect('capability' in (decision as object)).toBe(false);
   });
 
   it('validates a completed draft with unresolved operations as read-only', () => {
-    const capability = validated(
-      authorize({ draft: draft({ status: 'completed', operations: [operation('server_rejected')] }) }),
+    const v = validated(
+      evaluate({ draft: draft({ status: 'completed', operations: [operation('server_rejected')] }) }),
     );
-    expect(capability.readOnly).toBe(true);
+    expect(v.readOnly).toBe(true);
   });
 
   it('denies a finalized completed draft', () => {
-    expect(denied(authorize({ draft: draft({ status: 'completed' }) }))).toBe('completed-finalized');
+    expect(denied(evaluate({ draft: draft({ status: 'completed' }) }))).toBe('completed-finalized');
   });
 
-  it('returns an explicit expired state', () => {
-    const decision = authorize({ now: NOW + TTL + 1 });
+  it('returns an explicit expired state at the exclusive expiry boundary', () => {
+    expect(evaluate({ now: NOW + TTL - 1 }).status).toBe('validated');
+    const decision = evaluate({ now: NOW + TTL });
     expect(decision.status).toBe('expired');
     if (decision.status === 'expired') expect(decision.record.workoutId).toBe(WORKOUT_ID);
   });
 
   it('denies clock rollback, missing and corrupt records', () => {
-    expect(denied(authorize({ now: NOW - 1 }))).toBe('clock-rollback');
-    expect(denied(authorize({ rawRecord: null }))).toBe('missing-record');
-    expect(denied(authorize({ rawRecord: '{broken' }))).toBe('corrupted-record');
+    expect(denied(evaluate({ now: NOW - 1 }))).toBe('clock-rollback');
+    expect(denied(evaluate({ rawRecord: null }))).toBe('missing-record');
+    expect(denied(evaluate({ rawRecord: '{broken' }))).toBe('corrupted-record');
   });
 
   it('denies missing owner, missing draft and owner mismatches', () => {
-    expect(denied(authorize({ ownerUserId: null }))).toBe('missing-owner');
-    expect(denied(authorize({ draft: null }))).toBe('missing-draft');
-    expect(denied(authorize({ ownerUserId: OTHER_USER }))).toBe('owner-mismatch');
-    expect(denied(authorize({ draft: draft({ userId: OTHER_USER }) }))).toBe('draft-owner-mismatch');
+    expect(denied(evaluate({ ownerUserId: null }))).toBe('missing-owner');
+    expect(denied(evaluate({ draft: null }))).toBe('missing-draft');
+    expect(denied(evaluate({ ownerUserId: OTHER_USER }))).toBe('owner-mismatch');
+    expect(denied(evaluate({ draft: draft({ userId: OTHER_USER }) }))).toBe('draft-owner-mismatch');
   });
 
   it('denies a different workout', () => {
-    expect(denied(authorize({ draft: draft({ workoutId: OTHER_WORKOUT_ID }) }))).toBe('workout-mismatch');
+    expect(denied(evaluate({ draft: draft({ workoutId: OTHER_WORKOUT_ID }) }))).toBe('workout-mismatch');
   });
 
   it('denies a draft whose snapshot and operations disagree on the workout', () => {
     expect(
-      denied(
-        authorize({
-          draft: draft({ operations: [operation('pending', OTHER_WORKOUT_ID)] }),
-        }),
-      ),
+      denied(evaluate({ draft: draft({ operations: [operation('pending', OTHER_WORKOUT_ID)] }) })),
     ).toBe('ambiguous-draft-workout');
   });
 
   it('denies an invalid draft state without deleting it', () => {
-    expect(denied(authorize({ draft: draft({ snapshot: false }) }))).toBe('missing-snapshot');
-    expect(denied(authorize({ draft: 'corrupt' }))).toBe('invalid-draft');
+    expect(denied(evaluate({ draft: draft({ snapshot: false }) }))).toBe('missing-snapshot');
+    expect(denied(evaluate({ draft: 'corrupt' }))).toBe('invalid-draft');
+  });
+
+  it('does not mint a trusted capability even when the record and binding are valid', () => {
+    // A caller can fabricate a structurally valid record and matching owner/draft.
+    // Pure evaluation may report "validated", but no public API in this module can
+    // register a capability; provenance of a biometric-protected read is not established.
+    const decision = evaluate();
+    expect(decision.status).toBe('validated');
+    const exports = Object.keys(require('./offline-workout-authorization'));
+    const mintNames = exports.filter((n) => /^(issue|mint|register|create.*Capability)/i.test(n));
+    expect(mintNames).toEqual([]);
+    expect(exports).not.toContain('authorizeOfflineWorkout');
   });
 });
 
-describe('authorization capability runtime semantics', () => {
-  it('rejects a structurally identical forged object', () => {
-    const capability = validated(authorize());
-    const forged = { ...capability };
-    expect(isOfflineWorkoutAuthorizationCapability(forged)).toBe(false);
-    expect(isValidOfflineWorkoutAuthorizationCapability(forged, NOW)).toBe(false);
+describe('capability issuance boundary', () => {
+  it('exposes no public mint/register/issue API (issuance deferred to 2B.4.2 adapter)', () => {
+    const exports = Object.keys(require('./offline-workout-authorization'));
+    expect(exports.sort()).toEqual([
+      'OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION',
+      'OFFLINE_WORKOUT_AUTH_STORAGE_KEY',
+      'OFFLINE_WORKOUT_AUTH_TTL_MS',
+      'checkOfflineWorkoutProvisioningEligibility',
+      'createOfflineWorkoutAuthorizationRecord',
+      'evaluateOfflineWorkoutAuthorization',
+      'parseOfflineWorkoutAuthorizationRecord',
+      'provisionOfflineWorkoutAuthorization',
+      'resolveOfflineWorkoutRecovery',
+      'validateOfflineWorkoutAuthorizationBinding',
+      'validateOfflineWorkoutAuthorizationTime',
+    ]);
+    expect(exports.some((n) => /issue|mint|register|createCapability|invalidate|isValid.*Capability|isOfflineWorkoutAuthorizationCapability|authorizeOfflineWorkout/i.test(n))).toBe(false);
   });
 
-  it('rejects an expired capability', () => {
-    const capability = validated(authorize());
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, capability.expiresAt)).toBe(true);
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, capability.expiresAt + 1)).toBe(false);
-  });
-
-  it('rejects an invalid injected clock', () => {
-    const capability = validated(authorize());
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, Number.NaN)).toBe(false);
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, 0)).toBe(false);
-  });
-
-  it('rejects a capability after invalidation', () => {
-    const capability = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, NOW)).toBe(false);
-  });
-
-  it('supersedes an older capability when a new one is issued', () => {
-    const older = validated(authorize());
-    const newer = validated(authorize());
-    expect(isValidOfflineWorkoutAuthorizationCapability(older, NOW)).toBe(false);
-    expect(isValidOfflineWorkoutAuthorizationCapability(newer, NOW)).toBe(true);
-  });
-
-  it('never lets an older generation regain authority', () => {
-    const first = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    const second = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    expect(isValidOfflineWorkoutAuthorizationCapability(first, NOW)).toBe(false);
-    expect(isValidOfflineWorkoutAuthorizationCapability(second, NOW)).toBe(false);
-    const third = validated(authorize());
-    expect(isValidOfflineWorkoutAuthorizationCapability(third, NOW)).toBe(true);
-  });
-
-  it('invalidates previous authorization on account switch', () => {
-    const first = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    const switched = validated(
-      authorize({
-        rawRecord: raw(validRecord({ userId: OTHER_USER })),
-        ownerUserId: OTHER_USER,
-        draft: draft({ userId: OTHER_USER }),
-      }),
-    );
-    expect(switched.userId).toBe(OTHER_USER);
-    expect(isValidOfflineWorkoutAuthorizationCapability(first, NOW)).toBe(false);
-  });
-
-  it('invalidates on background', () => {
-    const capability = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, NOW)).toBe(false);
-  });
-
-  it('invalidates on logout', () => {
-    const capability = validated(authorize());
-    invalidateOfflineWorkoutAuthorization();
-    expect(isValidOfflineWorkoutAuthorizationCapability(capability, NOW)).toBe(false);
+  it('a forged capability-shaped object is not a capability (and there is no public validator to register it with)', () => {
+    const forged: OfflineWorkoutAuthorizationCapability = {
+      userId: USER,
+      workoutId: WORKOUT_ID,
+      issuedAt: NOW,
+      expiresAt: NOW + TTL,
+      generation: 1,
+      readOnly: false,
+    };
+    // No public isValidOfflineWorkoutAuthorizationCapability exists in this module.
+    // The adapter in 2B.4.2 will own the registry; until then nothing can mint or accept.
+    expect(Object.keys(forged).sort()).toEqual(['expiresAt','generation','issuedAt','readOnly','userId','workoutId']);
   });
 });
 
 describe('security invariants', () => {
   it('is not a session snapshot and carries no server credential fields', () => {
-    const capability = validated(authorize());
-    expect(Object.keys(capability).sort()).toEqual(
-      ['expiresAt', 'generation', 'issuedAt', 'readOnly', 'userId', 'workoutId'].sort(),
+    const decision = evaluate();
+    const v = validated(decision);
+    expect(Object.keys(v.record).sort()).toEqual(
+      ['expiresAt', 'issuedAt', 'schemaVersion', 'userId', 'workoutId'].sort(),
     );
-    expect('status' in capability).toBe(false);
-    expect('user' in capability).toBe(false);
-    expect('token' in capability).toBe(false);
-    expect('accessToken' in capability).toBe(false);
+    expect('status' in v).toBe(false);
+    expect('user' in v).toBe(false);
+    expect('token' in v).toBe(false);
+    expect('accessToken' in v).toBe(false);
+    expect('capability' in (decision as object)).toBe(false);
   });
 
-  it('owner and draft alone cannot mint a capability without a stored record', () => {
-    expect(denied(authorize({ rawRecord: null }))).toBe('missing-record');
+  it('owner and draft alone cannot produce a validated decision without a stored record', () => {
+    expect(denied(evaluate({ rawRecord: null }))).toBe('missing-record');
   });
 
-  it('binds a capability to exactly one user and one workout', () => {
-    const capability = validated(authorize());
-    expect(capability.userId).toBe(USER);
-    expect(capability.workoutId).toBe(WORKOUT_ID);
-    expect(denied(authorize({ ownerUserId: OTHER_USER }))).toBe('owner-mismatch');
-    expect(denied(authorize({ draft: draft({ workoutId: OTHER_WORKOUT_ID }) }))).toBe('workout-mismatch');
+  it('binds evaluation to exactly one user and one workout', () => {
+    const v = validated(evaluate());
+    expect(v.record.userId).toBe(USER);
+    expect(v.workoutId).toBe(WORKOUT_ID);
+    expect(denied(evaluate({ ownerUserId: OTHER_USER }))).toBe('owner-mismatch');
+    expect(denied(evaluate({ draft: draft({ workoutId: OTHER_WORKOUT_ID }) }))).toBe('workout-mismatch');
+  });
+
+  it('distinguishes record validity from protected-read provenance and capability authorization', () => {
+    // Record validity: pure evaluation passes on well-formed JSON + matching context.
+    const decision = evaluate();
+    expect(decision.status).toBe('validated');
+    // Protected-read provenance: not representable here (no SecureStore, no biometric result).
+    // Authorization/capability: no public mint/registry exists in this module.
+    const exports = Object.keys(require('./offline-workout-authorization'));
+    expect(exports).not.toContain('authorizeOfflineWorkout');
+    expect(exports.some((n) => /issue|mint|register/.test(n))).toBe(false);
   });
 
   it('exposes no lifecycle state that implies server authentication', () => {
