@@ -158,6 +158,23 @@ let unlockSequence = 0;
 let provisionSequence = 0;
 let provisionEpoch = 0;
 
+/**
+ * FIFO serialization for the fixed protected key. Writes and clears share this
+ * chain so a newer attempt can never be overwritten by an older in-flight
+ * native operation. Rejections are contained so one failure cannot poison the
+ * queue for later operations.
+ */
+let protectedMutationTail: Promise<void> = Promise.resolve();
+
+function enqueueProtectedMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = protectedMutationTail.then(operation, operation);
+  protectedMutationTail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 function issueCapability(
   record: OfflineWorkoutAuthorizationRecord,
   readOnly: boolean,
@@ -334,14 +351,16 @@ async function deleteProtectedAuthorizationRecord(
  * Invalidates first so the capability fails closed even if deletion fails. Never
  * issues authority and always targets the fixed key.
  */
-export async function clearOfflineWorkoutAuthorizationRecord(
+export function clearOfflineWorkoutAuthorizationRecord(
   deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
 ): Promise<OfflineWorkoutAuthDeleteResult> {
+  // In-memory invalidation is immediate; the protected delete may wait behind
+  // an in-flight write. A failed delete never becomes a durable success claim.
   invalidateOfflineWorkoutAuthorization();
-  return deleteProtectedAuthorizationRecord(deps);
+  return enqueueProtectedMutation(() => deleteProtectedAuthorizationRecord(deps));
 }
 
-export type OfflineWorkoutAuthSessionLike = {
+type ProvisioningSessionLike = {
   getSnapshot: () => {
     status: 'loading' | 'authenticated' | 'unauthenticated' | 'error';
     user: { id: string } | null;
@@ -373,24 +392,18 @@ export type OfflineWorkoutProvisioningResult =
   | { ok: true; workoutId: string; readOnly: boolean }
   | { ok: false; reason: OfflineWorkoutProvisioningFailure };
 
-export type ProvisionOfflineWorkoutAuthorizationDeps = {
-  /**
-   * Must be true and must originate from a deliberate user action. Never set
-   * this from a persisted setting or an automatic lifecycle event in this phase.
-   */
-  optedIn: boolean;
-  /** Live server-validated session controller (production: the real `session`). */
-  session: OfflineWorkoutAuthSessionLike;
+type ProvisioningDependencies = {
+  /** Live server-validated session controller. Never caller-supplied. */
+  session: ProvisioningSessionLike;
   secureStore: OfflineWorkoutAuthSecureStoreLike;
   ownerStore: WorkoutDraftOwnerStorageLike;
   draftStorage: Pick<WorkoutDraftStorageController, 'read'>;
-  /** Production wiring: `() => SecureStore.canUseBiometricAuthentication()`. */
   canUseBiometrics: () => boolean;
   now: () => number;
   prompt?: string;
 };
 
-function currentServerUserId(session: OfflineWorkoutAuthSessionLike): string | null {
+function currentServerUserId(session: ProvisioningSessionLike): string | null {
   try {
     const snapshot = session.getSnapshot();
     if (snapshot.status !== 'authenticated' || !snapshot.user) return null;
@@ -443,22 +456,21 @@ function mapProvisioningDenial(
 }
 
 /**
- * The ONE sanctioned provisioning workflow and the only production path to
- * `writeProtectedAuthorizationRecord`. Requires explicit opt-in, a live
- * server-validated identity, an independent owner/draft read, biometric
- * availability and a successful protected write. Never issues a capability and
- * never exposes the record.
+ * Private provisioning workflow. The only production path to
+ * `writeProtectedAuthorizationRecord`, reachable solely through
+ * `enableOfflineWorkoutAuthorization` below. Requires a live server-validated
+ * identity, an independent owner/draft read, biometric availability and a
+ * successful protected write. Never issues a capability and never exposes the
+ * record.
  */
-export async function provisionOfflineWorkoutAuthorizationRecord(
-  deps: ProvisionOfflineWorkoutAuthorizationDeps,
+async function runProvisioningWorkflow(
+  deps: ProvisioningDependencies,
+  seq: number,
+  epoch: number,
 ): Promise<OfflineWorkoutProvisioningResult> {
-  if (!deps.optedIn) return { ok: false, reason: 'opt-in-required' };
-
   const startUserId = currentServerUserId(deps.session);
   if (!startUserId) return { ok: false, reason: 'not-server-authenticated' };
 
-  const seq = ++provisionSequence;
-  const epoch = provisionEpoch;
   const isStale = () =>
     seq !== provisionSequence ||
     epoch !== provisionEpoch ||
@@ -488,7 +500,7 @@ export async function provisionOfflineWorkoutAuthorizationRecord(
   if (owner.userId !== startUserId) return { ok: false, reason: 'identity-mismatch' };
 
   // Draft: independent trusted read scoped to the server-validated user id.
-  let draftRead: Awaited<ReturnType<ProvisionOfflineWorkoutAuthorizationDeps['draftStorage']['read']>>;
+  let draftRead: Awaited<ReturnType<ProvisioningDependencies['draftStorage']['read']>>;
   try {
     draftRead = await deps.draftStorage.read(startUserId);
   } catch {
@@ -523,28 +535,55 @@ export async function provisionOfflineWorkoutAuthorizationRecord(
   });
   if (!created.ok) return { ok: false, reason: mapProvisioningDenial(created.reason) };
 
-  // Re-check identity/epoch immediately before persistence.
-  if (isStale()) return { ok: false, reason: 'superseded' };
-
   const writeDeps =
     deps.prompt === undefined
       ? { secureStore: deps.secureStore }
       : { secureStore: deps.secureStore, prompt: deps.prompt };
-  const written = await writeProtectedAuthorizationRecord(writeDeps, created.record);
-  if (!written.ok) {
-    if (written.reason === 'auth-cancelled-or-rejected') {
-      return { ok: false, reason: 'write-auth-cancelled' };
-    }
-    if (written.reason === 'biometric-unavailable') {
-      return { ok: false, reason: 'write-biometric-unavailable' };
-    }
-    return { ok: false, reason: 'write-failed' };
-  }
 
-  // A session switch during the protected write must never report success.
-  if (isStale()) return { ok: false, reason: 'superseded' };
+  // FIFO with the clear path: an older attempt that has not started its native
+  // write skips here; an older attempt already writing finishes, and any newer
+  // valid attempt runs after it and becomes the final record.
+  return enqueueProtectedMutation(async () => {
+    if (isStale()) return { ok: false, reason: 'superseded' };
 
-  return { ok: true, workoutId: eligibility.workoutId, readOnly: eligibility.readOnly };
+    const written = await writeProtectedAuthorizationRecord(writeDeps, created.record);
+    if (!written.ok) {
+      if (written.reason === 'auth-cancelled-or-rejected') {
+        return { ok: false, reason: 'write-auth-cancelled' };
+      }
+      if (written.reason === 'biometric-unavailable') {
+        return { ok: false, reason: 'write-biometric-unavailable' };
+      }
+      return { ok: false, reason: 'write-failed' };
+    }
+
+    // A session switch or clear during the protected write must never report
+    // success. The record may already exist; only a later clear removes it.
+    if (isStale()) return { ok: false, reason: 'superseded' };
+
+    return { ok: true, workoutId: eligibility.workoutId, readOnly: eligibility.readOnly };
+  });
+}
+
+/**
+ * The one production provisioning entry point. Callers supply nothing: consent
+ * is the explicit confirmation that invokes this function, and every identity,
+ * storage, biometric and clock dependency is bound here from trusted modules.
+ * This is an application-level boundary, not a same-runtime security boundary.
+ */
+export async function enableOfflineWorkoutAuthorization(): Promise<OfflineWorkoutProvisioningResult> {
+  // Sequence is claimed synchronously so a newer invocation supersedes an older
+  // in-flight attempt even while dependencies are still loading.
+  const seq = ++provisionSequence;
+  const epoch = provisionEpoch;
+
+  // Loaded inside the entry so importing this module never pulls native
+  // modules into unrelated callers or tests.
+  const { createProvisioningDependencies } = await import(
+    './offline-workout-authorization-production-deps'
+  );
+
+  return runProvisioningWorkflow(createProvisioningDependencies(), seq, epoch);
 }
 
 /**
@@ -556,4 +595,5 @@ export function _resetOfflineWorkoutAuthorizationAdapterForTests(): void {
   unlockSequence = 0;
   provisionSequence = 0;
   provisionEpoch = 0;
+  protectedMutationTail = Promise.resolve();
 }

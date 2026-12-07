@@ -2,9 +2,12 @@ import React from 'react';
 import { Alert, StyleSheet, Text } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { DashboardActionButton, DashboardCard } from '../dashboard/DashboardUI';
-import { enableOfflineWorkoutAuthorization } from '../../lib/offline-workout-authorization-provisioning';
-import type { OfflineWorkoutProvisioningFailure } from '../../lib/offline-workout-authorization-storage';
+import {
+  enableOfflineWorkoutAuthorization,
+  type OfflineWorkoutProvisioningFailure,
+} from '../../lib/offline-workout-authorization-storage';
 import { brand, spacing } from '../../theme/tokens';
+import { confirmOfflineRecovery } from './offline-recovery-confirmation';
 
 type Availability = 'checking' | 'available' | 'unavailable';
 type Status = 'idle' | 'saving' | 'saved';
@@ -66,13 +69,9 @@ export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
   };
 
   const confirm = () => {
-    Alert.alert(
-      'Enable offline recovery?',
-      'FitPal will use your device biometrics to protect a saved recovery permission for this workout. Your workout draft stays on this device and is not encrypted by this setting. Offline access is not available in this version yet.',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Enable', onPress: () => void save() },
-      ],
+    confirmOfflineRecovery(
+      (title, message, buttons) => Alert.alert(title, message, buttons),
+      () => void save(),
     );
   };
 
