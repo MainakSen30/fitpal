@@ -8,11 +8,7 @@ import {
   toE164,
   toRegisterInput,
   type SignupActions,
-<<<<<<<< HEAD:apps/mobile/tests/signup.test.tsx
 } from '../src/lib/signup';
-========
-} from './signup';
->>>>>>>> staging:apps/mobile/src/lib/signup-screen.test.tsx
 
 const post = mock<SignupActions['post']>(async () => ({ status: 202, data: { verificationRequired: true } }));
 const storage = {

@@ -7,13 +7,8 @@ import {
   resetSignupCoordinatorForTests,
   type AcceptedPendingSignup,
   type SignupActions,
-<<<<<<<< HEAD:apps/mobile/tests/verify-signup.test.tsx
 } from '../src/lib/signup';
 import type { PendingSignupRecord } from '../src/lib/signup-storage';
-========
-} from './signup';
-import type { PendingSignupRecord } from './signup-storage';
->>>>>>>> staging:apps/mobile/src/lib/verify-signup-screen.test.tsx
 
 Object.assign(globalThis, { __DEV__: false });
 
@@ -25,11 +20,7 @@ const secureStore = {
 
 mock.module('expo-secure-store', () => ({ default: secureStore, ...secureStore }));
 
-<<<<<<<< HEAD:apps/mobile/tests/verify-signup.test.tsx
 type SignupStorageModule = typeof import('../src/lib/signup-storage');
-========
-type SignupStorageModule = typeof import('./signup-storage');
->>>>>>>> staging:apps/mobile/src/lib/verify-signup-screen.test.tsx
 let signupStorage!: SignupStorageModule;
 
 const NOW = 1_700_000_000_000;
@@ -55,11 +46,7 @@ const ACCEPTED: AcceptedPendingSignup = {
 const RECORD: PendingSignupRecord = { pending: ACCEPTED, createdAt: NOW, updatedAt: NOW };
 
 beforeAll(async () => {
-<<<<<<<< HEAD:apps/mobile/tests/verify-signup.test.tsx
   signupStorage = await import('../src/lib/signup-storage');
-========
-  signupStorage = await import('./signup-storage');
->>>>>>>> staging:apps/mobile/src/lib/verify-signup-screen.test.tsx
 });
 
 beforeEach(() => {
