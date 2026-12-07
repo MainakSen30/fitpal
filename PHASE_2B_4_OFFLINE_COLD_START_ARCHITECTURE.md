@@ -3,74 +3,104 @@
 **Date:** December 7, 2026
 **Repository:** `/Users/mainaksen/projects/fitpal`
 **Branch:** `staging` (tracking `origin/staging`)
-**HEAD:** `0ed3496`
+**HEAD at revision:** `7ea5f5e` (`docs: add Phase 2B.4 offline cold-start architecture`)
 **Phase type:** Architecture, security analysis and implementation planning only.
-**Status:** No implementation file, dependency, storage schema, session, logout or navigation code was changed in this phase.
+**Status:** Documentation-only correction pass. No application source, test, dependency, manifest, lockfile, configuration, session, logout, navigation, coordinator or storage code was changed.
+
+---
+
+## Claim-status legend
+
+Every material claim below is marked:
+
+| Tag | Meaning |
+|---|---|
+| `[C]` | **Verified in current code** (file/line inspected in this repository) |
+| `[D]` | **Verified against official platform documentation** (Expo SDK 58 docs fetched on 2026-12-07, and installed package typings) |
+| `[P]` | **Proposed design** (not implemented, requires approval) |
+| `[U]` | **Unverified; requires physical-device testing** |
+| `[O]` | **Open decision** requiring explicit product/security approval |
+
+Where platform documentation could not settle a behavior, it is marked `[U]` rather than guessed.
+
+## Revision history
+
+| Revision | Date | Change |
+|---|---|---|
+| v1 | 2026-12-07 | Initial architecture report (commit `7ea5f5e`). |
+| v2 | 2026-12-07 | Correction pass. Fixed the offline-record key (fixed, not user-scoped); replaced the unverified device-credential fallback claim with verified biometric-only SecureStore behavior; documented the coordinator's owner-only local-persistence gap and added a capability-based boundary; separated product expiry from clock-tamper security; resolved the completed-workout recovery contradiction; added opt-in lifecycle, error taxonomy, race/generation rules, and protected-record deletion/ logout handling; revised the implementation sequence and Phase 2C gates. |
 
 ---
 
 ## 0. Preflight
 
-### 0.1 Repository state
-
 ```
 repository root : /Users/mainaksen/projects/fitpal
-branch          : staging
-HEAD            : 0ed3496  docs: update Phase 2A implementation report
-upstream        : origin/staging
+branch          : staging (tracking origin/staging)
+HEAD            : 7ea5f5e  docs: add Phase 2B.4 offline cold-start architecture
 staged          : (none)
-untracked       : (none)
 unstaged        :
   M apps/mobile/app/(tabs)/workout.tsx
   M apps/mobile/src/lib/workout-draft-projection.test.ts
   M apps/mobile/src/lib/workout-draft-projection.ts
+untracked       : (none)
 ```
 
-The three unstaged files are the Phase 2B.3.2.1 user-scoped draft discovery work. They are preserved untouched. They are the expected historically-referenced modifications, and the checkout matches the expected Phase 2B.3.2.1 state (branch `staging`, HEAD `0ed3496`, same three files).
+- The three unstaged files are the pre-existing Phase 2B.3.2.1 work; they are preserved unchanged. `[C]`
+- The architecture report is tracked and was committed in `7ea5f5e`. `[C]`
+- No reset, clean, stash, discard, overwrite, stage, commit, push, merge, rebase or deploy was run.
 
-No reset, clean, stash, discard, checkout, stage, commit, push, merge, rebase or deploy was run.
-
-### 0.2 Files inspected
+### 0.1 Files inspected in this pass
 
 | Area | File |
 |---|---|
 | Session | `apps/mobile/src/lib/session.ts` |
 | Session gate | `apps/mobile/src/components/SessionGate.tsx` |
-| Root routing | `apps/mobile/app/_layout.tsx`, `apps/mobile/app/index.tsx`, `apps/mobile/app/(tabs)/_layout.tsx`, `apps/mobile/app/(auth)/_layout.tsx` |
-| Draft owner | `apps/mobile/src/lib/workout-draft-owner.ts` |
+| Owner | `apps/mobile/src/lib/workout-draft-owner.ts` |
 | Draft storage | `apps/mobile/src/lib/workout-draft-storage.ts` |
 | Projection / recovery | `apps/mobile/src/lib/workout-draft-projection.ts` |
-| Coordinator | `apps/mobile/src/lib/workout-mutation-coordinator.ts` |
-| HTTP client | `apps/mobile/src/lib/api.ts`, `apps/mobile/src/lib/api-url.ts`, `apps/mobile/src/lib/signup-storage.ts` |
+| Coordinator + tests | `apps/mobile/src/lib/workout-mutation-coordinator.ts`, `.test.ts` |
+| HTTP / key | `apps/mobile/src/lib/api.ts`, `apps/mobile/src/lib/signup-storage.ts` |
 | Logout | `apps/mobile/src/lib/logout.ts`, `apps/mobile/src/lib/profileLogout.ts` |
-| Connectivity | `apps/mobile/src/lib/connectivity.ts` |
 | UI | `apps/mobile/app/(tabs)/workout.tsx` |
-| Platform | `apps/mobile/package.json`, `apps/mobile/app.json` |
+| Platform | `apps/mobile/package.json`, `apps/mobile/app.json`, `apps/mobile/node_modules/expo-secure-store/build/SecureStore.d.ts` |
 
-### 0.3 Diagnostics executed
+### 0.2 Diagnostics executed
 
-- Read-only source inspection (`cat`, `sed`, `grep`) and line-number mapping.
-- No test suite was run for this phase because no code changed; the last recorded suite state is 625 passing mobile tests, clean typecheck and clean lint on the same tree.
-- No dependency was installed and no network request was made.
+- Read-only source inspection and line mapping.
+- Installed package inspection: `expo-secure-store 58.0.2`; `expo-local-authentication` **absent**.
+- Official Expo SDK 58 documentation fetched for `SecureStore` and `LocalAuthentication`.
+- No application tests were run because no code changed. No dependency was installed.
 
 ---
 
 ## 1. Executive summary
 
-The app currently cannot recover an already-started workout after a cold start without connectivity. The blocker is **not** the workout draft storage — that layer is user-scoped, validated, durable and already capable of being discovered without a server-provided workout id. The blocker is the **session gate**: `SessionGate` calls `session.restore()`, which requires a successful `/auth/me` validation, and an offline validation produces `{ status: 'error', errorReason: 'network' }`, which renders a full-screen blocking error before any authenticated route (including the workout screen) can mount.
+The app cannot recover an already-started workout after a cold start without connectivity. The blocker is the session gate, not the draft layer: `SessionGate` calls `session.restore()`, an offline `/auth/me` produces `error(network)`, and the gate renders a full-screen connection error before any route mounts. `[C]`
 
-The correct fix is **not** to loosen session restoration. `session.user.id` must remain a server-resolved identity, and the stored token must remain non-authoritative.
+This revision recommends a **restricted, opt-in, opt-out-able, device-bound offline workout authorization**:
 
-This report recommends a **restricted, opt-in, time-boxed, device-bound offline workout authorization** (**Option C — hybrid**):
+1. After a server-validated session with a matching owner and a recoverable draft, write a small record into `expo-secure-store` with `requireAuthentication: true`.
+2. Use a **single fixed key** `fitpal.offline-workout-auth.v1` — a user-scoped key cannot be constructed during an offline cold start because `session.user.id` is unavailable.
+3. The record contains `{ schemaVersion, userId, workoutId, issuedAt, expiresAt }`; the `userId` is untrusted until owner/draft validation succeeds.
+4. On an offline cold start, the protected read itself is the unlock operation (OS biometric prompt). Do **not** treat a separate `LocalAuthentication.authenticateAsync()` success as authorization for the SecureStore read.
+5. Unlock produces an independent `LocalOfflineAuthorization` capability, never `session.status = 'authenticated'`, never `session.user`, never an API path.
+6. The capability is validated **inside the mutation coordinator**, not only in the UI, because the coordinator currently allows local persistence with only the owner record when the server session is unauthenticated. That is a real boundary gap for this feature. `[C]`
+7. Only the authorized `userId`/`workoutId` draft is exposed, in a dedicated restricted route. `in_progress` drafts may continue locally; `completed` drafts with unresolved operations are read-only; `completed` drafts with no operations are not recovered.
+8. On reconnect, normal `/auth/me` authentication is required before the full app or any replay.
 
-1. After a successful, server-validated session, the app writes a small **offline workout authorization record** into `expo-secure-store` with `requireAuthentication: true`, so the OS protects the record with biometrics/device credential.
-2. The record contains only `{ schemaVersion, userId, workoutId, issuedAt, expiresAt }`. It contains no token, no credential and no draft payload.
-3. On an offline cold start, `SessionGate` may offer a separate **"Unlock saved workout"** path. Reading the record requires the OS local-authentication prompt.
-4. Unlocking produces a **new, independent `LocalOfflineAuthorization` state**. It never sets `session.status = 'authenticated'`, never fabricates `session.user`, never enables any API query, and never replays pending operations.
-5. Only the persisted draft for the authorized `userId` is exposed, in a dedicated restricted screen that reuses the existing workout presentation but none of the server queries.
-6. When connectivity returns, the app performs normal `/auth/me` validation. Only a fresh server-authenticated session may resume the full app or replay anything.
+### 1.1 Critical corrections established by this pass
 
-This is a design proposal. **Five decisions require explicit approval before any code is written** (see §14), notably: whether to build it at all, whether biometrics may be required, the expiry window, re-lock-on-background behavior, and whether logout must clear the offline record.
+| # | Correction | Status |
+|---|---|---|
+| 1 | Offline record key must be **fixed**, not user-scoped. | `[P]` design fix, derived from `[C]` cold-start identity unavailability |
+| 2 | `requireAuthentication: true` maps to iOS `biometryCurrentSet` (biometric-only) and Android `setUserAuthenticationRequired(true)`; **device-credential fallback is not provided by this API**. | `[D]` |
+| 3 | A separate `LocalAuthentication.authenticateAsync()` success does **not** authorize a protected SecureStore read; the protected read prompts on its own. | `[D]` |
+| 4 | The coordinator's `resolveOwnerForLocalPersist()` allows owner-only local mutation when `isServerAuthenticated()` is false; the test suite asserts this. | `[C]` |
+| 5 | Seven-day expiry is a **product policy**, not a security guarantee; a local wall clock is mutable. | `[P]` + `[U]` |
+| 6 | Completed-with-unresolved-operations must be recoverable **read-only**, not as a mutable active workout; the authority table in v1 contradicted `recoverableDraftWorkout()`. | `[C]` inconsistency, `[P]` policy |
+| 7 | Deleting a `requireAuthentication` item may require authentication (notably Android "all operations"); logout cannot assume silent deletion. | `[D]` + `[U]` |
+| 8 | `expo-local-authentication` is **not required** for the core mechanism; `SecureStore.canUseBiometricAuthentication()` exists. It is only needed for finer UX distinctions. | `[D]` |
 
 ---
 
@@ -78,710 +108,803 @@ This is a design proposal. **Five decisions require explicit approval before any
 
 ### 2.1 Session lifecycle (`session.ts`)
 
-`SessionSnapshot` is `{ status, user, errorReason? }` with `SessionStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error'` (`session.ts:18-25`). `SessionUser.id` is the only identity used to enable protected queries.
+`SessionSnapshot` is `{ status, user, errorReason? }` with `SessionStatus = 'loading' | 'authenticated' | 'unauthenticated' | 'error'` (`session.ts:18-25`). `[C]`
 
-Verified behavior:
-
-- The token lives in SecureStore under `auth_token` (`secureSessionStorage`, `session.ts:46-50`; key defined in `signup-storage.ts:4`).
-- `validateSessionToken(token)` calls `GET /auth/me` with `Authorization: Bearer <token>` and classifies the result (`session.ts:68-77`). `{ user: null }` means no session; 401 means unauthorized; no HTTP status means `network`; anything else is `server`.
-- `restore()` (`session.ts:337-411`) reads the stored token, publishes `loading`, validates it, and then:
-  - `authenticated` → `recordLocalWorkoutDraftOwner(result.user.id)` and publish `authenticated(user)` (`session.ts:379-384`);
-  - `network` → publish `failed('network')` (`session.ts:383-390`);
-  - `server` → publish `failed('server')`;
-  - `no-session` / `401` → `invalidate(stored)`, deleting the token.
-- `establish(token, user)` (`session.ts:219-236`) only records a draft owner and publishes `authenticated` when a user object is supplied by a server-validated login/verification flow; otherwise it publishes `authenticated(null)` and starts a `/auth/me` identity bootstrap.
-- Important nuance: in `restore()`, `token = stored` is assigned **before** validation. On a network failure the session status becomes `error`, but `session.currentToken()` can still return the stored token. This matters for the offline design: no offline path may mount a screen that issues API requests, because `api.ts:24-26` would attach that token.
-- `resolveSessionGateView(state)` (`session.ts:456-470`) maps `loading → loading`, `error → blocking-error`, and `authenticated + no user + network/server → app with a retry banner`. There is no offline view.
+- Token in SecureStore under `auth_token` (`session.ts:46-50`; `signup-storage.ts:4`). `[C]`
+- `validateSessionToken(token)` calls `GET /auth/me` and classifies: `{user:null}` → `no-session`; 401 → `unauthorized`; **no HTTP status** → `network`; everything else (including 403 and 5xx) → `server` (`session.ts:68-77`). `[C]`
+- `restore()` reads the token, publishes `loading`, validates, then:
+  - `authenticated` → records the draft owner and publishes `authenticated(user)` (`session.ts:379-384`);
+  - `network` → publishes `failed('network')` (`session.ts:388`);
+  - `server` → `failed('server')`;
+  - `no-session` / 401 → `invalidate(stored)`, deleting the token. `[C]`
+- `restore()` assigns `token = stored` **before** validation, so on a network failure `session.currentToken()` can still return the stored token even though the session is `error`. `api.ts:24-26` attaches that token to requests. Therefore no offline path may mount an API-backed query. `[C]`
+- `resolveSessionGateView` maps `error → blocking-error`; there is no offline view (`session.ts:456-470`). `[C]`
 
 ### 2.2 Session gate and routing
 
-- `SessionGate` calls `void session.restore()` once on mount (`SessionGate.tsx:40-43`).
-- On `unauthenticated` it clears the whole React Query cache (`SessionGate.tsx:46-49`).
-- On `resolveSessionGateView(...).kind === 'loading'` it renders a splash; on `blocking-error` it renders the full-screen "Connection lost / Sign-in check unavailable" card and nothing else (`SessionGate.tsx:58-105`).
-- `app/_layout.tsx` wraps the entire navigation `Stack` in `SessionGate`, so an offline error blocks every route.
-- `app/index.tsx` redirects based on `state.status === 'authenticated'` only.
-
-Consequence: **an offline cold start never reaches `/(tabs)/workout`**, regardless of what is persisted on disk.
+- `SessionGate` calls `session.restore()` on mount (`SessionGate.tsx:40-43`). `[C]`
+- On `unauthenticated` it clears the React Query cache (`SessionGate.tsx:46-49`). `[C]`
+- `blocking-error` renders only the connection error card (`SessionGate.tsx:58-105`). `[C]`
+- `app/_layout.tsx` wraps the whole `Stack` in `SessionGate`; `app/index.tsx` redirects on `status === 'authenticated'` only. `[C]`
 
 ### 2.3 Local draft ownership (`workout-draft-owner.ts`)
 
-- Owner record key: `fitpal.workout-draft-owner.v1` (`workout-draft-owner.ts:1`).
-- Record shape is strictly `{ userId: string }`; unknown keys are rejected (`parseLocalWorkoutDraftOwner`).
-- `recordLocalWorkoutDraftOwner(userId)` is called only after a server-resolved identity (`session.ts:163`, `session.ts:227`, `session.ts:383`) and is best-effort (`workout-draft-owner.ts:72-84`).
-- `resolveLocalDraftAccess(serverUserId)` returns `allowed` only when a server user id exists, an owner record exists, and the two match; otherwise `no-owner` / `owner-mismatch` (fail closed) (`workout-draft-owner.ts:112-132`).
-- `readLocalDraftOwnerForOfflineScope()` returns the owner id **for storage scoping only** and is explicitly documented as never authentication (`workout-draft-owner.ts:128-139`).
-- `clearLocalWorkoutDraftOwner()` exists but is **not called from the logout flow**.
+- Key `fitpal.workout-draft-owner.v1`, strict `{ userId }` shape (`:1`, `:13-31`). `[C]`
+- `recordLocalWorkoutDraftOwner(userId)` called only after a server-resolved identity (`session.ts:163`, `:227`, `:383`). `[C]`
+- `resolveLocalDraftAccess(serverUserId)` requires a non-empty server user id, an owner record, and equality; otherwise `no-owner` / `owner-mismatch` (fail closed) (`:112-132`). `[C]`
+- `readLocalDraftOwnerForOfflineScope()` returns the owner id for storage scoping only and is documented as never authentication (`:128-139`). `[C]`
+- `clearLocalWorkoutDraftOwner()` exists but is **not called by logout**. `[C]`
 
 ### 2.4 Draft storage (`workout-draft-storage.ts`)
 
-- Versioned document, `schemaVersion = 1`, key prefix `fitpal.workout-draft.v1` (`workout-draft-storage.ts:3-4`).
-- Key: `` `${prefix}.${encodeURIComponent(userId)}` `` (`workoutDraftStorageKey`, `workout-draft-storage.ts:290-295`).
-- Document: `{ schemaVersion, userId, revision, savedAt, workoutSnapshot, pendingOperations }` (`workout-draft-storage.ts:77-90`).
-- Operation states: `pending | ambiguous | server_rejected | confirmed_unfinalized` (`workout-draft-storage.ts:16-27`).
-- Validation enforces schema version, positive revision, `userId === expectedUserId`, snapshot shape and operation shape (`workout-draft-storage.ts:312+`).
-- The storage interface is AsyncStorage-like and **explicitly unencrypted** (`workout-draft-storage.ts:5-13`, `:75`). No credentials or secrets are allowed in the document.
+- Schema v1; prefix `fitpal.workout-draft.v1`; key `` `${prefix}.${encodeURIComponent(userId)}` `` (`:3-4`, `:290-295`). `[C]`
+- Document `{ schemaVersion, userId, revision, savedAt, workoutSnapshot, pendingOperations }` (`:77-90`). `[C]`
+- Status validation accepts `in_progress` and `completed` (`:217`). `[C]`
+- Operation states `pending | ambiguous | server_rejected | confirmed_unfinalized` (`:16-27`). `[C]`
+- Validation enforces schema version, positive revision, `userId === expectedUserId`, snapshot/operation shape (`:312+`). `[C]`
+- Storage is AsyncStorage-like and **unencrypted**; no secrets allowed (`:5-13`, `:75`). `[C]`
 
 ### 2.5 Projection and recovery (`workout-draft-projection.ts`)
 
-- Query keys are user-scoped: `['workout-draft-projection', userId, ...]`, including a single `draft` key that needs no workout id (`workout-draft-projection.ts:10-18`).
-- `loadWorkoutDraftForProjection({ userId, workoutId?, storage })` requires `resolveLocalDraftAccess(userId)` to return `allowed`, then reads and validates storage (`workout-draft-projection.ts:33-52`).
-- `recoverableDraftWorkout(draft)` returns the snapshot workout for `in_progress`, or a `completed` workout only while unresolved operations remain (`workout-draft-projection.ts:54-60`).
-- `draftForWorkout(draft, workoutId)` scopes the draft to the displayed workout by snapshot id or operation workout id (`workout-draft-projection.ts:62-72`).
-- `projectWorkoutDetail(serverDetail, draft)` returns `source: 'local'` while unresolved operations exist (or when there is no server detail), otherwise `source: 'server'` (`workout-draft-projection.ts:80-115`). The server query cache is never mutated with local data.
+- User-scoped query keys; a single `draft` key needs no workout id (`:10-18`). `[C]`
+- `loadWorkoutDraftForProjection` requires `resolveLocalDraftAccess(userId) === allowed` (`:33-52`). `[C]`
+- `recoverableDraftWorkout(draft)` returns `in_progress` snapshots, **and any `completed` snapshot while `pendingOperations.length > 0`** (`:54-60`). `[C]`
+- `draftForWorkout` scopes by snapshot id or operation workout id (`:62-72`). `[C]`
+- `projectWorkoutDetail` returns `source: 'local'` while unresolved operations exist or when there is no server detail (`:80-115`). `[C]`
 
-### 2.6 Mutation coordinator (`workout-mutation-coordinator.ts`)
+### 2.6 Mutation coordinator and the verified authority gap
 
-- `resolveOwnerForLocalPersist()` (`:278-295`): if server-authenticated, requires a matching owner via `resolveLocalDraftAccess`; if **not** server-authenticated, it may use `readLocalDraftOwnerForOfflineScope` for local scoping only. This already permits local-only persistence without a server session.
-- `canAttemptServer(userId)` (`:297-304`): requires `isServerAuthenticated()`, `getServerUserId() === userId`, and an `allowed` owner match. A local owner alone never authorizes a send.
-- `canSendNow` (`:398-403`) additionally requires `connectivity === 'online'`, no blocking operation and no in-flight send.
-- `createDefaultWorkoutMutationCoordinator` wires `getServerUserId`/`isServerAuthenticated` from `session.getSnapshot()`, requiring `status === 'authenticated' && !!user?.id` (`:643-680`).
+- `resolveOwnerForLocalPersist()` (`:278-295`): if server-authenticated, requires a matching owner; **if not server-authenticated, it accepts `readLocalDraftOwnerForOfflineScope()` as local scope.** `[C]`
+- `canAttemptServer(userId)` (`:297-304`) requires `isServerAuthenticated()`, `getServerUserId() === userId`, and an `allowed` owner match. `[C]`
+- `canSendNow` also requires `connectivity === 'online'` (`:398-403`). `[C]`
+- `createDefaultWorkoutMutationCoordinator` derives auth from `status === 'authenticated' && !!user?.id` (`:643-680`). `[C]`
+- `hasBlockingOps` treats any recorded operation as blocking a direct send (`:239-242`). `[C]`
+- **The test suite explicitly asserts the gap:** *"local owner can persist offline but cannot authorize server send"* (`workout-mutation-coordinator.test.ts:251-267`), and *"missing owner rejects safely"* (`:268-280`). `[C]`
 
-So the coordinator **already has the correct split**: local persistence can proceed under local scope, while server sends/replay require a server-authenticated session. The gap is only that the UI cannot be reached offline to trigger local persistence.
+**Conclusion (Finding 3):** If the restricted cold-start UI calls the coordinator while `isServerAuthenticated()` is false, the owner record alone is sufficient to persist draft mutations. Today the coordinator is unreachable offline because the screen is gated, so this is latent, not exploitable. Exposing the restricted screen without a coordinator-bound authorization check would turn it into a real vulnerability. `[C]`
 
 ### 2.7 Logout (`logout.ts`, `profileLogout.ts`)
 
-- Cleanup runs before server revocation; if cleanup fails, the session is left intact and the user can retry (`logout.ts:78-95`).
-- The only registered cleanup is Rest Timer cleanup (`profileLogout.ts:13-30`). **Logout does not delete the workout draft, the draft owner record, or any offline authorization record**, because no such record exists yet.
-- `SessionGate` clears the React Query cache on `unauthenticated` (`SessionGate.tsx:46-49`).
-- Account isolation for drafts is achieved by the user-scoped storage key, not by deleting the old draft.
+- Cleanup runs before server revocation; cleanup failure leaves the session intact (`logout.ts:78-95`). `[C]`
+- The only registered cleanup is Rest Timer cleanup (`profileLogout.ts:13-30`). Logout does not delete the draft or owner. `[C]`
+- `SessionGate` clears the query cache on `unauthenticated`. `[C]`
 
-### 2.8 Platform and storage capabilities
+### 2.8 Platform and installed packages
 
-- Expo `^58.0.22`, React Native `0.88.1`, React `19.3.0`, `expo-secure-store ~58.0.2` (`package.json`).
-- **No biometric/local-authentication usage anywhere** in `src/` or `app/` (grep for `LocalAuthentication`, `biometric`, `FaceID`, `requireAuthentication` returned nothing).
-- `expo-local-authentication` is **not** installed.
-- `app.json` declares the `expo-secure-store` config plugin with no options and no Face ID usage description.
-- NetInfo maps to `online | offline | unknown` (`connectivity.ts`), defaulting to `unknown`.
-- The app also targets web (`app.json` `web.output: static`); SecureStore and OS biometrics are not available on web. Any offline design must fail closed on web.
+| Item | Value | Status |
+|---|---|---|
+| Expo | `^58.0.22` | `[C]` |
+| React Native | `0.88.1` | `[C]` |
+| `expo-secure-store` | `58.0.2` (docs recommend `~58.0.3`) | `[C]` |
+| `expo-local-authentication` | **not installed** | `[C]` |
+| `app.json` SecureStore plugin | `"expo-secure-store"` with no `faceIDPermission` | `[C]` |
+| Biometric usage in source | none | `[C]` |
+| SecureStore on web | unavailable | `[D]` |
+| Expo Go + `requireAuthentication` | unsupported when biometrics available (missing `NSFaceIDUsageDescription`) | `[D]` |
+| Real device required for testing | yes; simulators do not enforce biometric retrieval | `[D]` |
 
 ---
 
 ## 3. Root cause of the offline cold-start limitation
 
-Verified chain:
+1. Cold start → `SessionGate` → `session.restore()`. `[C]`
+2. `/auth/me` with no network → `{ kind: 'network' }`. `[C]`
+3. `restore()` publishes `error(network)`. `[C]`
+4. `resolveSessionGateView` → `blocking-error`; only the error card renders. `[C]`
+5. Even if the route mounted, the draft query is enabled only for `status === 'authenticated'` with `session.user.id` (`workout.tsx:79-108`), and the loader requires `resolveLocalDraftAccess(serverUserId) === allowed`. `[C]`
 
-1. Cold start → `SessionGate` mounts → `session.restore()` (`SessionGate.tsx:41`).
-2. `restore()` reads the token and calls `/auth/me` (`session.ts:354-372`).
-3. With no connectivity, `validateSessionToken` classifies the failure as `{ kind: 'network' }` (`session.ts:68-77`).
-4. `restore()` publishes `failed('network')` (`session.ts:388`).
-5. `resolveSessionGateView` maps `error` to `blocking-error` (`session.ts:456-463`).
-6. `SessionGate` renders only the connection error card (`SessionGate.tsx:76-105`), so no route mounts.
-7. Even if the workout route could mount, it enables its draft query only when `sessionState.status === 'authenticated'` and `session.user.id` exists (`workout.tsx:79-82`, `:96-108`), and `loadWorkoutDraftForProjection` requires `resolveLocalDraftAccess(userId)` → `allowed`, which requires a server user id.
-
-The draft is present, valid and recoverable on disk; the app has no **authorization state** that permits reading it without a server-validated identity. That is the entire limitation.
+The data is present and valid; the app lacks an **authorization state independent of `SessionSnapshot`**, and the coordinator lacks a boundary that distinguishes "owner-scoped local write" from "authorized offline continuation". `[C]`
 
 ---
 
 ## 4. Security boundary definitions
 
-### 4.1 The four concepts
+### 4.1 Four concepts
 
 | Concept | Definition | Where it lives | Authorizes |
 |---|---|---|---|
-| **A. Server authentication** | The server validated the session and returned an authoritative user identity. | In-memory `SessionSnapshot.user.id`, only after `/auth/me` or a server-validated login. | Authenticated API requests; pending-operation replay. |
-| **B. Local draft ownership** | A previously recorded user id associated with a local draft. | SecureStore `fitpal.workout-draft-owner.v1` + draft key namespace. | Storage scoping / owner comparison only. Never authentication. |
-| **C. Offline local authorization** | A separately established capability that permits access to one previously authorized local workout while the server is unreachable. | A new, OS-authentication-bound SecureStore record **plus** an in-memory `LocalOfflineAuthorization` state. | Reading/projecting one user-scoped draft; persisting local mutations for that user. Nothing else. |
-| **D. Server authorization** | The server independently validates each request and enforces ownership/permissions. | Server. | All server-side reads/writes, including completing a workout. |
+| **A. Server authentication** | Server validated the session and returned an authoritative user identity. | In-memory `SessionSnapshot.user.id` after `/auth/me` or server-validated login. | Authenticated API requests; replay. |
+| **B. Local draft ownership** | A previously recorded user id tied to a local draft. | SecureStore `fitpal.workout-draft-owner.v1` + draft key namespace. | Storage scoping / comparison only. Never authentication. |
+| **C. Offline local authorization** | A separately established capability permitting access to one previously authorized local workout while the server is unreachable. | OS-authenticated SecureStore record + in-memory `LocalOfflineAuthorization` capability. | Reading/projecting one draft; persisting local mutations for an `in_progress` draft. Nothing else. |
+| **D. Server authorization** | Server independently validates each request. | Server. | All server reads/writes. |
 
 ### 4.2 Allowed and forbidden transitions
 
 ```
-A (server auth) ──validated /auth/me──► A   (renewed, may change user)
-A ──server-validated login──► A
-A ──401 / {user:null}──► unauthenticated   (token deleted)
+A ──validated /auth/me or server login──► A
+A ──401 / {user:null}───────────────────► unauthenticated (token deleted)
+A ──network failure─────────────────────► error(network)
 
-B ──record after A──► B
-B ──owner mismatch──► fail closed (no access, no deletion)
-B ──corruption──► fail closed (no access, no deletion)
+B ──recorded after A────────────────────► B
+B ──mismatch / corrupt──────────────────► fail closed, never delete
 
-C ──created only while A is valid AND B matches AND recoverable draft exists──► C (locked record)
-C ──OS local auth success──► C (authorized, in memory)
-C ──OS local auth fail/cancel──► C (locked) or absent per policy
-C ──expiry / background timeout / logout──► C (absent)
-C ──fresh server auth (A)──► C becomes unnecessary; refresh or clear per policy
+C ──created only while A valid AND B matches AND recoverable draft exists AND opted in──► C (locked record)
+C ──OS-protected read succeeds AND triple match AND not expired──► C (authorized capability)
+C ──prompt cancel/fail / expiry / background / logout / online──► C absent/invalid
 
-Forbidden, always:
-C ──► A            (offline authorization must never set status=authenticated or fabricate user)
-C ──► D            (offline authorization must never authorize API calls or replay)
-stored token ──► A (without server validation)
-B alone ──► A or D
-C + B ──► server send (still requires A)
+Forbidden:
+C ──► A                      (never set status=authenticated or fabricate user)
+C ──► D                      (never authorize API or replay)
+stored token ──► A           (without server validation)
+B alone ──► C or D           (owner record is not authorization)
+B alone ──► local mutation   (this is the coordinator gap; must be closed)
 ```
 
-### 4.3 Authority table
+### 4.3 Authority table (revised)
 
 | Operation | Required authority |
 |---|---|
-| Display restricted local workout | Approved `LocalOfflineAuthorization` **and** validated draft ownership (`C` + `B`), with a recoverable `in_progress` draft |
-| Persist a local workout mutation | Same (`C` + `B`); coordinator's local-scope path |
-| Fetch server workout | `A` (server-authenticated session) only |
-| Submit a workout mutation to the API | `A` **and** matching owner **and** connectivity online |
-| Replay a pending operation | `A` + `session.user.id === draft owner` + explicit Phase 2C approval |
-| Complete a workout server-side | `D`; never `C` |
-| Logout / clear local auth | Existing logout flow plus approved offline-record cleanup |
+| Display restricted local workout | Valid `LocalOfflineAuthorization` capability + record/owner/draft user-id triple match + matching workout id + recoverable draft (`in_progress`, or `completed` with unresolved ops **read-only**) |
+| Persist a local workout mutation | Same, **plus** draft is `in_progress` |
+| Fetch server workout | `A` only |
+| Submit mutation to API | `A` + matching owner + connectivity online |
+| Replay pending operation | `A` + owner match + explicit Phase 2C approval |
+| Complete workout server-side | `D`; never `C` |
+| Logout / clear offline authorization | Existing logout flow + approved protected-record/owner cleanup |
 
 ---
 
-## 5. Strategy comparison
+## 5. Strategy comparison (platform-corrected)
 
-### Option A — Device biometric / local-authentication gate
+### 5.1 Verified platform facts
 
-The user must unlock locally before accessing the previously authorized workout, but the authorization record itself is a plain SecureStore value.
+- `SecureStore.requireAuthentication` on **iOS** maps to Keychain access control `biometryCurrentSet`, i.e. **biometric-only**, and is invalidated when biometrics change. `[D]`
+- On **Android** it maps to `KeyGenParameterSpec.setUserAuthenticationRequired(true)` (API 23), and *"user authentication is required for all operations."* `[D]`
+- On iOS the prompt occurs when **reading or updating an existing value** (not on first create); on Android authentication is required for all operations. `[D]`
+- `SecureStore.canUseBiometricAuthentication()` returns true only if the device supports biometrics and the enrolled method is sufficiently secure. `[D]`
+- `getItemAsync` returns `null` for a missing or **invalidated** key, and **rejects** for prompt failures (cancel, no enrollment, hardware unavailable, lockout, timeout). Prompt rejection is an auth outcome, not corruption. `[D]`
+- `deleteItemAsync` accepts the same options. Android's "all operations" wording implies deletion may require authentication; iOS deletion behavior is not documented. `[D]` + `[U]`
+- **No device-credential fallback** is exposed for the protected read: iOS `biometryCurrentSet` excludes passcode; Android behavior depends on the key's user-authentication parameters and is not documented as credential-inclusive by Expo. `[D]` + `[U]`
+- `LocalAuthentication.authenticateAsync()` has `disableDeviceFallback` defaulting to `false`, so it **can** fall back to device passcode; but it is a **separate** authentication and does **not** unlock a `requireAuthentication` SecureStore item. `[D]`
 
-- **Security:** Strong against a locked/borrowed device and casual access. Does **not** stop extraction on a compromised OS, and does not prove the account is still valid on the server. If the record is a plain `{userId}`, an attacker with app-container access and a jailbroken/rooted device may read it.
-- **UX:** One prompt per unlock; can be annoying if required on every resume.
-- **Complexity:** Low-to-medium; needs `expo-local-authentication` (new dependency) plus a record.
-- **Platform:** Works on iOS/Android; no biometric hardware or no enrollment must fall back to device credential or deny.
-- **Revocation:** None while offline; local-only.
-- **Account isolation:** Depends entirely on the record's `userId` and owner comparison.
-- **Verdict:** Necessary as an unlock UX, insufficient alone as the record protection.
+### 5.2 Options
 
-### Option B — Previously established device-bound authorization
+| Option | Security | UX | Complexity | Platform | Verdict |
+|---|---|---|---|---|---|
+| A — explicit `LocalAuthentication` gate over a plain SecureStore record | Medium; record extractable if not auth-bound | Prompt | Low | iOS/Android | Insufficient alone |
+| B — device-bound record without `requireAuthentication` | Medium-low; silent read on stolen unlocked device | Seamless | Low | iOS/Android | Insufficient alone |
+| **C — `requireAuthentication: true` record; protected read is the unlock** | **High within platform limits**; biometric-only | One biometric prompt | Medium | iOS/Android; web denied | **Recommended** |
+| C′ — C plus a custom native `userPresence`/`DEVICE_CREDENTIAL` key | Higher UX coverage | Prompt with passcode fallback | High (custom native module) | iOS/Android | Out of scope |
+| D — no offline access | Highest | No recovery | Zero | All | Safe fallback |
 
-A capability established after a successful server-authenticated session and protected by the device keystore, without an explicit biometric prompt (e.g., SecureStore item not `requireAuthentication`).
+### 5.3 Recommendation change
 
-- **Security:** Better than a plain owner record because it is a distinct authorization artifact, but if it can be read without OS user authentication, a stolen unlocked device or an app-container extraction gets access. "Storing `{userId}` in SecureStore" alone is **not** sufficient, exactly as the brief warns.
-- **UX:** Seamless (no prompt).
-- **Complexity:** Low.
-- **Platform:** SecureStore is available on iOS/Android.
-- **Revocation:** None while offline.
-- **Account isolation:** Must still bind `userId` to owner and draft.
-- **Verdict:** Not sufficient alone for a health/workout dataset on a shared or stolen device.
+v1 recommended biometrics **with device-credential fallback**. That is not achievable with the installed `expo-secure-store` API, whose iOS mapping is `biometryCurrentSet`. `[D]` The revised recommendation is:
 
-### Option C — Hybrid (recommended)
-
-Device-bound authorization record written to SecureStore with `requireAuthentication: true` (OS-enforced biometric/device-credential access control), plus an explicit unlock state machine.
-
-- **Security:** The record is encrypted at rest **and** cannot be read without OS user authentication. On supported platforms, enrollment changes invalidate the item (fail closed). It still is not server authentication and does not stop a fully compromised OS.
-- **UX:** One OS prompt on unlock; can be configured to re-lock after background.
-- **Complexity:** Medium. Requires one new dependency (`expo-local-authentication`) for availability/enrollment checks and prompt handling; `expo-secure-store` already supports `requireAuthentication`.
-- **Platform:** iOS/Android. Web must be unsupported/fail closed. Devices without biometrics need a documented device-credential fallback or denial.
-- **Revocation:** None while offline; bounded by expiry and re-validation on reconnect.
-- **Account isolation:** Record carries `userId`; must equal the owner record and the draft document `userId`.
-- **Verdict:** Best match for the stated invariants.
-
-### Option D — No offline cold-start access (current behavior)
-
-- **Security:** Strongest; no new local capability and no new dependency.
-- **UX:** A user mid-workout in a gym basement loses the session on app restart. This is the current, explicit limitation.
-- **Complexity:** Zero.
-- **Platform:** Universal.
-- **Revocation:** Trivially correct.
-- **Verdict:** The safe fallback. It should remain an explicit product decision, not an accident. If the product does not need gym-basement recovery, option D is the correct answer and this report stops at §14 decision 1.
-
-### 5.1 Comparison matrix
-
-| Criterion | A: biometric gate only | B: device-bound record | C: hybrid | D: no access |
-|---|---|---|---|---|
-| Security | Medium | Medium-low | **High (within platform limits)** | **Highest** |
-| UX | Prompt each unlock | Seamless | Prompt on unlock | No recovery |
-| Complexity | Medium | Low | Medium | None |
-| Platform | iOS/Android | iOS/Android | iOS/Android; web denied | All |
-| Revocation while offline | None | None | None (expiry-bound) | N/A |
-| Account isolation | Record-dependent | Record-dependent | Record + owner + draft triple-check | N/A |
-| Recovery | Yes | Yes | Yes | No |
-| Failure modes | Prompt cancel, no hardware | Silent read on stolen device | Prompt cancel, enrollment change, expiry | Total loss of offline session |
-| New dependency | `expo-local-authentication` | None | `expo-local-authentication` | None |
+- **Biometric-only protected record.** If `SecureStore.canUseBiometricAuthentication()` is false, offline recovery is unavailable and the app fails closed. `[P]`
+- Device-credential fallback is an **open decision**: either accept biometric-only, add a custom native module (`[O]`, high cost), or adopt a weaker non-auth-bound record gated by `LocalAuthentication` (`[O]`, not recommended). `[O]`
+- `expo-local-authentication` is **not required** for the core design. It may be added later only to distinguish "no hardware" vs "not enrolled" for better copy. `[P]`
 
 ---
 
-## 6. Recommended architecture and rationale
+## 6. Recommended architecture
 
-### 6.1 Recommendation
+### 6.1 Fixed record key (Finding 1)
 
-Adopt **Option C**, opt-in, time-boxed, and strictly scoped to **one already-started workout** per user.
-
-Rationale, grounded in the verified code:
-
-- The draft layer is already correct and user-scoped; no schema change is needed.
-- The coordinator already separates local persistence from server sends (`workout-mutation-coordinator.ts:278-304`, `:398-403`); no replay logic is added.
-- The projection layer already renders a local snapshot without server detail (`workout-draft-projection.ts:80-115`) and already recovers a workout from the snapshot (`:54-60`).
-- The only missing piece is an authorization state that is **independent of** `SessionSnapshot`.
-
-### 6.2 The offline authorization record
-
-Proposed SecureStore key:
+**Decision:** use a single fixed key:
 
 ```
-fitpal.offline-workout-auth.v1.<encoded userId>
+fitpal.offline-workout-auth.v1
 ```
 
-Proposed value (JSON, must remain ≤ 2048 bytes because SecureStore enforces that limit; this is far below it):
+Why the v1 user-scoped key was wrong: during an offline cold start `session.user.id` is unavailable, so the app cannot compute `fitpal.offline-workout-auth.v1.<encoded userId>` before reading. `[C]` A fixed key is required, and the record must carry its own `userId` and `workoutId`. `[P]`
+
+The fixed key is consistent with the existing **one draft per user** and the screen's **one active workout** model. `[C]`
+
+### 6.2 Record shape
 
 ```json
 {
   "schemaVersion": 1,
   "userId": "<server-resolved user id>",
-  "workoutId": "<workout id of the started workout>",
+  "workoutId": "<started workout id>",
   "issuedAt": 1765000000000,
   "expiresAt": 1765604800000
 }
 ```
 
-Stored with:
+- Stored with `requireAuthentication: true`, `authenticationPrompt: "Unlock your saved workout"`, and **no** `keychainService`. `[P]`
+- No token, secret, credential or draft payload. `[P]`
+- `userId` is **untrusted** until the triple match succeeds. `[P]`
 
-- `requireAuthentication: true`
-- an explicit `authenticationPrompt` such as "Unlock your saved workout"
-- `keychainAccessible` set to the platform default appropriate for after-first-unlock (final value is a §14 decision)
+### 6.3 Provisioning rules
 
-It contains **no** auth token, no refresh token, no password, no secret and no draft payload. It is a capability to read a local draft, not a credential.
+Write/refresh the record only when all hold. `[P]`
 
-### 6.3 Creation rules (all required)
+1. `session.status === 'authenticated'` with a server-resolved `session.user.id`. `[C]` for the identity source.
+2. `resolveLocalDraftAccess(session.user.id) === allowed`. `[C]`
+3. `recoverableDraftWorkout(draft) !== null`. `[C]`
+4. The user opted in (§9.2).
+5. `SecureStore.canUseBiometricAuthentication()` is true. `[D]`
+6. The draft is `in_progress`, **or** `completed` with unresolved operations (provision so the user can inspect it offline; it remains read-only). `[P]`
 
-Write the record only when **all** are true:
+If any check fails: do not write, do not delete existing data. `[P]`
 
-1. `session.status === 'authenticated'` and `session.user.id` is a server-resolved id.
-2. `resolveLocalDraftAccess(session.user.id)` returns `allowed`.
-3. A validated draft exists for that user with `recoverableDraftWorkout(draft) !== null`.
-4. The user has opted in (or the approved policy auto-enables it).
-5. The OS reports biometrics/device credential available (`SecureStore.canUseBiometricAuthentication()` / `expo-local-authentication` checks).
+### 6.4 Unlock rules
 
-If any check fails, do not write and do not delete existing data.
+On `error(network)` cold start only:
 
-### 6.4 Unlock rules (all required)
+1. `SecureStore.getItemAsync(FIXED_KEY, { requireAuthentication: true, authenticationPrompt })`. **This call is the unlock.** `[P]` + `[D]`
+2. `null` ⇒ missing/invalidated ⇒ no access (fail closed, keep data). `[D]`
+3. Rejection ⇒ auth outcome (cancel/fail/unavailable/lockout) ⇒ stay locked; do not treat as corruption. `[D]`
+4. Strict-parse the record; reject unknown keys, bad schema, non-finite/implausible timestamps. `[P]`
+5. Require `record.userId === owner.userId === draft.userId`. `[P]`
+6. Require `record.workoutId === draft.workoutSnapshot.workout.id` (or a pending-op workout id when there is no snapshot). `[P]`
+7. Require `Date.now() <= record.expiresAt` and `Date.now() >= record.issuedAt`. `[P]`
+8. Issue the in-memory capability only after all checks pass. `[P]`
 
-On an offline cold start:
+### 6.5 Do not use a separate `LocalAuthentication` result
 
-1. `SessionGate` is in `error: 'network'` (or `error: 'server'` only if the approved policy includes it; recommended: network only).
-2. Read the offline authorization record. This read triggers the OS prompt.
-3. Verify `schemaVersion`, `userId`, `expiresAt > now`, and that the record's `workoutId` matches a validated draft snapshot.
-4. Read the owner record and require `owner.userId === record.userId`.
-5. Read the draft and require `draft.userId === record.userId`.
-6. Read the React Query cache only for the local draft; never populate `workoutKeys.detail` with local data.
-7. Transition `LocalOfflineAuthorization` to `authorized` with the verified `userId` and `workoutId`.
+A successful `LocalAuthentication.authenticateAsync()` must **not** be treated as authorization for a protected SecureStore read. SecureStore triggers its own OS authentication; with `biometryCurrentSet` it is biometric-only and independent. `[D]` The protected read is authoritative. `[P]`
 
-Any failure ⇒ stay locked/absent, show a generic message, **never delete** the draft.
+### 6.6 The authorization capability (Finding 3)
 
-### 6.5 What offline authorization may and may not do
+The design must be enforced at the **mutation boundary**, not by a UI flag. Proposed narrowly scoped capability:
 
-May:
+```ts
+// Proposed; not implemented in this phase.
+type OfflineWorkoutAuthorization = Readonly<{
+  schemaVersion: 1;
+  userId: string;
+  workoutId: string;
+  issuedAt: number;
+  expiresAt: number;
+  generation: number;
+}>;
 
-- Mount the restricted workout screen for the verified `userId`/`workoutId`.
-- Read and project that one draft.
-- Persist local mutations through the existing coordinator local-scope path (which already refuses to send when `isServerAuthenticated()` is false).
+// Module-private issuance. A plain object literal with the same fields is NOT valid.
+const issuedAuthorizations = new WeakSet<object>();
+let authorizationGeneration = 0;
 
-May not:
+function issueOfflineWorkoutAuthorization(input): OfflineWorkoutAuthorization {
+  const auth = Object.freeze({ ...input, generation: authorizationGeneration });
+  issuedAuthorizations.add(auth);
+  return auth;
+}
 
-- Set `session.status = 'authenticated'`.
-- Populate `session.user`.
-- Enable `workoutsQuery`, `detailQuery`, or any API-backed query.
-- Call `api` directly or allow the axios interceptor to attach the stored token for an offline action.
-- Replay pending operations.
-- Access any other authenticated tab or route.
-- Create a new workout offline.
+function isIssuedOfflineWorkoutAuthorization(value: unknown): value is OfflineWorkoutAuthorization {
+  return typeof value === 'object' && value !== null && issuedAuthorizations.has(value);
+}
 
-### 6.6 Why not simply cache the user id / weaken `/auth/me`
+function isValidOfflineWorkoutAuthorization(value: unknown, now: number): boolean {
+  if (!isIssuedOfflineWorkoutAuthorization(value)) return false;
+  return value.generation === authorizationGeneration && now >= value.issuedAt && now <= value.expiresAt;
+}
 
-Caching `session.user` and treating it as authenticated would violate invariants 1–6 and 11, would allow the full tab navigator and all API calls after a cold start with a possibly revoked token, and would make the `api.ts` interceptor attach a stale bearer token. It is explicitly rejected.
+function invalidateOfflineWorkoutAuthorization(): void {
+  authorizationGeneration += 1;
+}
+```
+
+Coordinator enforcement (proposed deps change):
+
+```ts
+type WorkoutMutationCoordinatorDeps = {
+  // ...existing...
+  getOfflineAuthorization: () => OfflineWorkoutAuthorization | null;
+  isValidOfflineAuthorization: (value: unknown, now: number) => boolean;
+};
+```
+
+`resolveOwnerForLocalPersist()` becomes:
+
+- **Server-authenticated:** unchanged (server user + owner match). `[C]`
+- **Not server-authenticated:** require an issued, non-expired capability; require
+  `auth.userId === owner.userId`, `auth.userId === input.workoutId's draft.userId`,
+  `auth.workoutId === input.workoutId`. Otherwise reject with `not-authorized` and write nothing. `[P]`
+- The coordinator also rejects when the draft snapshot status is `completed`. `[P]`
+
+Why a WeakSet: it prevents a caller (or a future refactor) from fabricating `{ userId, workoutId }` and bypassing the check. It is not a cryptographic boundary against arbitrary code in the same JS runtime, but it makes the boundary explicit and testable, which is the requirement. `[P]`
+
+### 6.7 Offline draft loader
+
+Do not relax `resolveLocalDraftAccess` for the online path. Add a separate loader:
+
+```ts
+loadWorkoutDraftForOfflineProjection({
+  authorization, // capability
+  storage,
+  ownerStore,
+}) // validates capability + triple match; never reads via session.user.id
+```
+
+`[P]`
+
+### 6.8 What offline authorization may not do
+
+Never set `session.status`, never populate `session.user`, never mount `workoutsQuery`/`detailQuery`, never call `api`, never replay, never access other tabs, never create a workout. `[P]`
 
 ---
 
 ## 7. State model and transitions
 
-### 7.1 Independent state machines
-
-Do **not** collapse these into one boolean.
+### 7.1 Independent state machines (unchanged shape, generation added)
 
 ```
-ServerSessionState
-  loading
-  authenticated(user)
-  authenticatedUnresolved(reason)   // token present, identity not resolved
-  unauthenticated
-  error(reason: network | server | storage-read | cleanup)
+ServerSessionState: loading | authenticated(user) | authenticatedUnresolved(reason)
+                  | unauthenticated | error(network|server|storage-read|cleanup)
 
-ConnectivityState
-  online | offline | unknown
+ConnectivityState: online | offline | unknown
 
-LocalOwnerState
-  unknown | present(userId) | missing | unreadable
+LocalOwnerState: unknown | present(userId) | missing | unreadable
 
-OfflineAuthState
-  absent
-  locked(record)        // record exists, OS prompt not yet passed
-  authorizing
-  authorized(record)    // in-memory only
-  failed(reason)        // denied | cancelled | unavailable | expired | corrupt | mismatch
-  expired
+OfflineAuthState: absent | locked(record) | authorizing
+                | authorized(capability, generation)
+                | failed(denied|cancelled|unavailable|expired|corrupt|mismatch)
 
-OfflineAccessState (derived, not stored)
-  none | ready(draft) | corruptDraft | noDraft
+OfflineAccessState (derived): none | ready(draft, readOnly) | corruptDraft | noDraft
 ```
+
+`authorizationGeneration` increments on: background, logout, account switch, any `session.restore()` start, connectivity becoming `online`, and explicit opt-out. Any async unlock result carrying an older generation is discarded and can never publish `authorized`. `[P]`
 
 ### 7.2 Transition diagram
 
 ```
-                     app launch
-                         |
-                         v
-             +-----------------------+
-             |  ServerSessionState   |
-             +-----------+-----------+
-                         |
-        +----------------+----------------+
-        |                                 |
-   /auth/me ok                     /auth/me network fail
-        |                                 |
-        v                                 v
- authenticated(user)               error('network')
-        |                                 |
-        |                                 +--> OfflineAuthState?
-        |                                        |
-        |                          absent <------+------> locked(record)
-        |                             |                      |
-        |                             v                      v
-        |                        no access            OS prompt
-        |                                                    |
-        |                          +-------------------------+-------------------------+
-        |                          |                                                   |
-        |                    success                                              cancel/fail
-        |                          |                                                   |
-        |                          v                                                   v
-        |                 authorizing -> authorized(record)                     failed(reason)
-        |                          |                                                   |
-        |                          v                                                   v
-        |              verify owner + draft (triple match)                      exit / retry
-        |                    |              |
-        |                 mismatch        match
-        |                    |              |
-        |                    v              v
-        |              fail closed     OfflineAccessState.ready(draft)
-        |              (keep data)     restricted workout screen
-        |
-        +--> full app (tabs), API enabled, replay gated by Phase 2C
+launch
+  |
+  v
+ServerSessionState
+  |-- /auth/me ok -------------> authenticated(user) --> full app; API enabled; replay gated
+  |
+  |-- /auth/me network fail ---> error(network)
+                                   |
+                                   v
+                          read fixed protected record
+                           /                    \
+                     null/invalid            success (biometric)
+                        |                        |
+                        v                        v
+                   no offline access      strict parse + triple match
+                                                 /        \
+                                             mismatch     match
+                                                |           |
+                                                v           v
+                                          fail closed   authorized(capability)
+                                          (keep data)        |
+                                                             v
+                                              draft in_progress? -> ready(readOnly=false)
+                                              completed + ops?  -> ready(readOnly=true)
+                                              completed no ops? -> noDraft (do not recover)
 
-  connectivity returns
-        |
-        v
-  session.restore() / retry()
-        |
-   +----+---------------------+
-   |                          |
- /auth/me ok            401 / {user:null}
-   |                          |
-   v                          v
- authenticated(user)     unauthenticated
-   |                     (token deleted; offline auth cleared)
-   v
- if authorized.userId !== new user.id -> clear offline auth, never expose old draft
- resume full app
+reconnect
+  |
+  v
+session.restore()/retry()
+  |-- ok(user)  -> if auth.userId !== user.id: invalidate/clear; full app
+  |-- 401       -> unauthenticated; clear offline auth; token deleted
+  |-- network   -> remain error (no offline re-entry from authorized state without re-lock)
 ```
 
 ### 7.3 Transition table
 
 | Trigger | From | To | Notes |
 |---|---|---|---|
-| Online `/auth/me` success | loading | authenticated(user) | Existing behavior, unchanged |
-| Offline `/auth/me` network fail | loading | error(network) | Existing behavior |
-| Offline fail + record absent | error(network) | no access | Current UX; may offer "sign in" only |
-| Offline fail + record present | error(network) | locked(record) | Show "Unlock saved workout" |
-| User taps unlock | locked | authorizing | OS prompt |
-| OS auth success + triple match | authorizing | authorized | Restricted screen |
-| OS auth cancel/fail | authorizing | failed | Stay outside |
-| Record expired | locked | expired | Offer reconnect; keep draft |
-| Owner mismatch | authorizing | failed(mismatch) | Fail closed, no deletion |
-| Draft corrupt | authorized | corruptDraft | Safe failure, no overwrite |
-| Draft missing | authorized | noDraft | Do not fabricate |
-| Background timeout | authorized | locked | Per §14 decision |
-| Connectivity restored + `/auth/me` ok | error(network) | authenticated(user) | Full app |
-| Connectivity restored + 401 | error(network) | unauthenticated | Token deleted |
-| Account switch (new login) | any | authenticated(newUser) | Clear foreign offline record |
-| Logout | authenticated | unauthenticated | Clear offline record (approval item) |
+| Online `/auth/me` success | loading | authenticated | Unchanged `[C]` |
+| Offline network fail | loading | error(network) | Unchanged `[C]` |
+| Offline + record absent/invalidated | error | no access | `null` from SecureStore `[D]` |
+| Offline + record present | error | locked | Requires biometric read `[P]` |
+| Prompt success + triple match | locked | authorized | Issue capability `[P]` |
+| Prompt cancel/fail/unavailable | locked | failed | No state change; keep data `[P]` |
+| Record expired / clock invalid | locked | failed | Require reconnect `[P]` |
+| Owner mismatch | locked | failed(mismatch) | Fail closed `[P]` |
+| Background | authorized | locked | Invalidate generation `[P]` |
+| Logout | any | unauthenticated | Invalidate + clear `[P]` |
+| Account switch | authenticated(A) | authenticated(B) | Invalidate A; overwrite record `[P]` |
+| Connectivity online | error/authorized | restore/session | Full app only after `/auth/me` `[P]` |
+| 401 on restore | any | unauthenticated | Clear offline auth `[P]` |
+| 5xx on restore | any | error(server) | Do **not** offer offline by default `[O]` |
 
 ---
 
-## 8. Restricted offline UX
+## 8. Restricted offline UX (Finding 5 resolved)
 
-### 8.1 Presentation
+### 8.1 Completed-workout recovery policy
 
-- **A dedicated route**, `app/offline-workout.tsx`, rendered in place of the authenticated stack when the session is in `error(network)` and an offline record exists. Do not mount `(tabs)`.
-- `SessionGate` gains a new view kind (e.g. `offline-recovery`) produced by `resolveSessionGateView`, or the root layout conditionally renders the route. Either way, the restricted route is **outside** the tab navigator so no other authenticated screen is reachable.
-- The route reuses the existing presentation component in `workout.tsx` (the inner component around `:376-500` that takes `exercises`, `busyWithSets`, `completing`, `pendingSetId`, `pendingAddExerciseId`, `onToggleSet`, `onAddSet`, `onFinish`). The container supplies only persisted-draft data and **no** server queries. This preserves rendering without redesign.
+v1's authority table said "recoverable `in_progress` draft", but `recoverableDraftWorkout()` returns a `completed` workout whenever any operation remains (`:54-60`). `[C]` That is a real inconsistency. Resolved policy:
 
-### 8.2 Scenario matrix
+| Draft state | Offline recovery | Local mutations |
+|---|---|---|
+| `in_progress` | Recover | Allowed via capability |
+| `completed` with unresolved operations | Recover **read-only** for inspection | **Forbidden** |
+| `completed` with no unresolved operations | Do not recover as active | Forbidden |
+| Invalid / corrupt | Fail closed; preserve | Forbidden |
 
-| Scenario | Required behavior |
+**Unresolved operations, defined precisely:** any entry in `pendingOperations`. Confirmed operations are removed from the array, so a non-empty array means unresolved. States: `pending` (awaiting execution), `ambiguous` (may have applied), `server_rejected` (definitively rejected), `confirmed_unfinalized` (server accepted, local finalize incomplete). All four block and all four must be preserved in order. `[C]` + `[P]`
+
+Compatibility: the document schema already permits `completed` (`storage:217`) and the projection already renders a completed local snapshot while operations exist. `[C]` The implementation must add a mutability check (`status === 'in_progress'`) on top of `recoverableDraftWorkout`, because the current helper answers "displayable?", not "mutable?". `[P]`
+
+Do not drop or reorder operations. `[C]` documents preserve order and `hasBlockingOps` blocks direct sends.
+
+### 8.2 Route and gate
+
+- Dedicated route `app/offline-workout.tsx`, outside `(tabs)`. `[P]`
+- `SessionGate` gains an `offline-recovery` view only for `error(network)` with a present record. `[P]`
+- Reuse the existing presentation component in `workout.tsx` (the inner block around `:376-500`) and supply persisted-draft data only. `[C]`
+- Exit / "Sign in" drops the capability and returns to the connection error or login. `[P]`
+- Errors are generic; no ids, keys, token fragments or payloads. `[P]`
+
+### 8.3 Scenario matrix (revised)
+
+| Scenario | Behavior |
 |---|---|
-| Cold start online | Existing restore + tabs, unchanged |
-| Cold start offline, record exists | Show restricted unlock entry; on success render draft only |
-| Cold start offline, no record | No protected workout data; show connection error / sign-in |
-| Unlock success, draft exists | Render the recovered workout; local mutations persist, none send |
-| Unlock success, draft corrupt | Safe error; do not overwrite or delete |
-| Unlock success, no draft | Do not fabricate; exit to error/sign-in |
-| Biometric fails | Stay outside; generic message; retry allowed |
-| User cancels | Stay outside; no state change |
-| Device auth unavailable | Per §14 decision: deny (recommended) or device-credential fallback |
-| Different account signs in online | Never expose prior draft; clear prior offline record |
-| Connectivity returns | Normal `/auth/me`; only then full app |
-| Server validates different account | Clear prior offline auth; do not expose |
-| Server rejects/revokes | No offline/session operations; delete token per existing flow |
-| Logout | Per approved policy; recommended clear offline record |
-| Background/resume | Per §14 decision; recommended re-lock |
-| Device restarts again | Record persists; same unlock flow |
-| Web | Unsupported; fail closed |
-
-### 8.3 Exit and errors
-
-- "Exit" / "Sign in" returns to the existing connection error or login; it drops the in-memory authorization.
-- Errors never include user ids, storage keys, token fragments or server payloads.
-- Copy example: "This saved workout is locked. Unlock to continue. Your data stays on this device."
-- A persistent, non-alarming banner while offline: "Offline — changes are saved on this device and will sync when you sign in again." (Sync itself remains Phase 2C.)
-
-### 8.4 Scope guard
-
-No offline dashboard, plan, logbook, profile or new-workout creation. If the draft's workout is `completed` and has no unresolved operations, `recoverableDraftWorkout` returns `null`, so the restricted screen does not resurrect a finished session.
+| Cold start online | Existing tabs, unchanged `[C]` |
+| Offline + record exists | Offer "Unlock saved workout" `[P]` |
+| Offline + no record | No protected data `[P]` |
+| Unlock + `in_progress` draft | Recover, allow local continuation `[P]` |
+| Unlock + `completed` + unresolved ops | Recover read-only `[P]` |
+| Unlock + `completed` + no ops | Do not recover `[P]` |
+| Unlock + corrupt draft | Safe error, preserve `[P]` |
+| Unlock + no draft | Do not fabricate `[P]` |
+| Prompt fail/cancel | Stay outside `[P]` |
+| No biometric hardware/enrollment | Deny (biometric-only policy) `[P]` + `[O]` |
+| Different account online | Invalidate/overwrite foreign record `[P]` |
+| Connectivity returns | `/auth/me` before full app `[P]` |
+| 401 / 403 | Not offline; normal auth failure `[P]` |
+| Logout | Invalidate + cleanup per §9.3 `[P]` |
+| Background | Re-lock `[P]` + `[O]` |
+| Web | Deny `[D]` |
 
 ---
 
-## 9. Account isolation and logout behavior
+## 9. Account isolation, opt-in lifecycle, logout
 
-### 9.1 Isolation rules
+### 9.1 Fixed-key account-switch and stale-record handling
 
-- Draft storage key is user-scoped (`workout-draft-storage.ts:290-295`).
-- Owner record is a single "last server-validated user" marker; it is overwritten by `recordLocalWorkoutDraftOwner` on each successful server auth.
-- Offline record carries its own `userId`; unlock requires `record.userId === owner.userId === draft.userId`. Any mismatch fails closed.
-- On a successful online authentication as a **different** user, clear the previous offline record **after** the new identity is confirmed and **without** touching the previous user's draft.
-- Query keys include the user id (`workout-draft-projection.ts:10-18`; `workout.tsx:88-108`), so no draft projection is shared across accounts.
-- On `unauthenticated`, `SessionGate` already clears the query cache (`SessionGate.tsx:46-49`).
+- One active record at a time. On successful server auth as user B, overwrite the fixed key with B's record (or delete then write). `[P]`
+- No need to read the old record to know its `userId`: overwrite is sufficient. If overwrite fails, old record remains, but the owner record is now B, so the triple match fails and A's record is unusable. `[P]`
+- Note: iOS overwriting an existing protected item may prompt; Android prompts on all operations. Provisioning is expected during active authenticated use, so a prompt is acceptable but must be designed for. `[D]`
+- Stale-record attack: even if an old record survives, it cannot pass `record.userId === owner.userId === draft.userId` unless the attacker can also read the protected record (biometric) and alter the owner/draft. `[P]`
+- Never use the owner record alone to discover or authorize an account. `[P]`
 
-### 9.2 Logout
+### 9.2 Opt-in / opt-out lifecycle
 
-Current verified behavior: logout clears the Rest Timer and revokes the token; it does **not** touch the draft or owner (no offline record exists yet).
+| Event | Behavior |
+|---|---|
+| Where the user enables it | Profile → Preferences (or Security) toggle: "Keep this workout available offline". `[P]` |
+| When provisioning happens | On toggle-on while a recoverable draft exists and the session is server-authenticated; also refreshed on app foreground while still authenticated and the workout is still recoverable. `[P]` |
+| Automatic after opt-in? | Yes, provision automatically once all §6.3 checks pass; no second prompt on iOS create; Android may prompt. `[D]` + `[P]` |
+| Disable | Toggle off → attempt protected delete (may prompt), invalidate capability, and clear/rotate the non-protected owner marker so validation fails closed. `[P]` |
+| No recoverable workout | No record; copy: "Available once you start a workout." `[P]` |
+| Different user signs in | Overwrite foreign record after new identity confirmed; never expose the old draft. `[P]` |
+| Workout completed + all ops resolved | Delete record (best effort). If deletion fails, `recoverableDraftWorkout` returns null for completed-with-no-ops, so it is not recovered. `[P]` |
+| Account-wide offline login | Explicitly **not** introduced. `[P]` |
 
-Recommended, and requiring explicit approval because it changes logout semantics:
+### 9.3 Logout and protected-record deletion
 
-1. Keep Rest Timer behavior exactly as-is.
-2. During the existing pre-revocation cleanup, also delete the current user's offline authorization record (best effort, reported like the Rest Timer cleanup).
-3. Do **not** delete the draft on logout (preserves data and matches current behavior); the next account cannot read it because the owner record and keys differ.
-4. If offline-record deletion fails, treat it like `cleanup-failed`: do not claim a clean sign-out; allow retry.
+Verified: logout currently clears only the Rest Timer and revokes the token; it does not clear the owner or draft. `[C]` Platform: `deleteItemAsync` accepts the auth options; Android requires authentication for all operations, iOS deletion behavior is undocumented. `[D]` + `[U]`
 
-Race rules:
+Proposed safe lifecycle (`[P]`, requires approval because it changes logout semantics):
 
-- Logout during `authorizing`: invalidate the in-memory authorization generation so a late OS success cannot publish `authorized`.
-- Logout after `authorized`: immediately drop in-memory authorization and clear the record.
-- A new login during an old logout: the existing token-scoped `remoteRevoked` logic already prevents a stale 401 from erasing a newer session (`session.ts:255-327`); the offline cleanup must be generation-scoped the same way.
+1. Keep Rest Timer behavior unchanged. `[P]`
+2. Attempt `deleteItemAsync(FIXED_KEY, { requireAuthentication: true, ... })`. If it prompts, that is expected on Android. `[D]`
+3. **Regardless of deletion success, clear the non-protected owner record** (or rotate a non-protected authorization epoch) so a surviving protected record cannot pass the triple match. `[P]`
+4. If both the protected delete and the owner clear fail, report `cleanup-failed` (do not claim a clean sign-out), matching the existing logout contract. `[C]` for the contract shape.
+5. On logout while offline, deletion may be impossible; the owner clear still makes the record unusable. On next online launch, retry deletion. `[P]`
+6. Do not delete the draft (preserves data and matches current behavior). `[C]`
+
+This ensures a protected record cannot remain *usable* after logout merely because cleanup could not access it. `[P]`
+
+### 9.4 Race and generation rules
+
+| Race | Rule |
+|---|---|
+| Background during OS prompt | Increment generation; a late prompt success is discarded; remain locked. `[P]` |
+| Background immediately after unlock | Invalidate capability immediately; require re-unlock. `[P]` + `[O]` |
+| Logout during unlock | Increment generation and clear owner; late success discarded. `[P]` |
+| Account switch during unlock | Increment generation; late result for old user discarded. `[P]` |
+| Second `session.restore()` while unlock pending | `restore()` revision change invalidates the unlock generation. `[C]` supports revisions; `[P]` wiring |
+| Connectivity returns during unlock | Abort unlock, invalidate, run `restore()`. `[P]` |
+| Stale async unlock result | Compare generation; never publish `authorized`. `[P]` |
+
+The existing session controller already uses revision counters for restore/invalidate/identity (`session.ts:95-430`). `[C]` The offline capability must adopt the same pattern, not a global boolean. `[P]`
 
 ---
 
-## 10. Threat model
+## 10. Threat model (revised)
 
-| # | Threat | Scenario | Impact | Existing mitigation | Proposed mitigation | Residual risk |
-|---|---|---|---|---|---|---|
-| 1 | Stolen unlocked device | Attacker opens app; session restore fails offline; tries saved workout | Draft/workout data exposure | Session gate blocks; OS lock screen | OS auth-bound SecureStore record; prompt required | Attacker who knows device passcode can unlock |
-| 2 | Stolen locked device | Device encrypted | Data exposure | OS disk encryption; SecureStore | Auth-bound record unreadable without unlock | OS-level compromise |
-| 3 | Local storage extraction | Attacker dumps app container | Draft is plaintext AsyncStorage | No secrets stored; key scoped | Optional draft encryption (approval item); keep no secrets | Workout data readable if device compromised |
-| 4 | Shared device / account switch | User B signs in after A | B sees A's draft | User-scoped keys; owner mismatch | Triple match; clear foreign offline record on login | Data remains on disk (by design) |
-| 5 | Biometric enrollment change | New fingerprint/face added | Prior capability should die | None | SecureStore auth-bound item invalidation (verify per platform); owner/draft checks | Platform-specific behavior must be device-tested |
-| 6 | Rooted/jailbroken device | Hooks/reads memory | Bypass local gate | OS protections only | Expiry, triple match, no secrets in draft | Not preventable client-side |
-| 7 | Remote logout while offline | Server revoked; device offline | App may show stale local workout | None until reconnect | Expiry + re-auth on reconnect; clear on 401 | **Unavoidable** until reconnect; document in UX |
-| 8 | Expired/revoked server session | Same as 7 | Same | `/auth/me` on reconnect | No server operations until fresh auth | Same |
-| 9 | Corrupt offline record | Truncated/tampered JSON | Unlock failure | Strict parse, unknown-key rejection | Fail closed; never delete draft | DoS on local access |
-| 10 | Corrupt draft | Bad JSON/shape | Screen failure | `validateWorkoutDraftDocument`; read returns invalid | Show safe error; never overwrite | Local access unavailable |
-| 11 | Concurrent restore + unlock | Slow `/auth/me` while user unlocks | Stale authorization | Revisions in session controller | Generation token on offline auth; discard on session change | Small race window; tested |
-| 12 | Logout race | Logout while unlocking | Authorization survives | Token-scoped logout markers | Generation invalidation; clear record | Requires careful tests |
-| 13 | Stale React Query cache | Previous account data in cache | Cross-account leak | `queryClient.clear()` on unauthenticated | Use local-only keys; never seed server keys | Cache present during error state until cleared |
-| 14 | Offline identity used in API | Screen mounts a query while offline | Request with stale bearer token | Session gate currently blocks | Restricted route issues no API; coordinator blocks sends | Future code could regress; add tests |
-| 15 | Authorization outlives intent | User stops using app | Stale local access | None | Absolute expiry + background re-lock | Window until expiry |
+| # | Threat | Impact | Existing mitigation | Proposed mitigation | Residual |
+|---|---|---|---|---|---|
+| 1 | Stolen unlocked device | Draft exposure | Session gate | Biometric-bound record; capability | Passcode-known attacker can unlock |
+| 2 | Stolen locked device | Exposure | OS encryption | SecureStore protection | OS compromise |
+| 3 | Local storage extraction | Draft plaintext | No secrets stored | Optional draft encryption `[O]` | Workout data readable |
+| 4 | Shared device / account switch | Cross-account draft | User-scoped keys; owner mismatch | Fixed record overwrite + triple match | Data remains on disk by design |
+| 5 | Biometric enrollment change | Old capability reuse | — | Key invalidation (`[D]`), owner/draft checks | Verify on device `[U]` |
+| 6 | Rooted/jailbroken device | Bypass local gate | OS only | Expiry, capability, no secrets | Not preventable client-side |
+| 7 | Remote logout while offline | Stale access | None until reconnect | Expiry + re-auth; no server ops | **Unavoidable until reconnect** |
+| 8 | Owner-record-only mutation | Unauthorized local write | None offline | Coordinator capability check `[P]` | Must be tested |
+| 9 | Clock rollback | Extend expiry | — | `now < issuedAt` fails closed `[P]` | Wall clock still mutable |
+| 10 | Corrupt record | Unlock failure | Strict parse | Fail closed, keep data `[P]` | DoS on local access |
+| 11 | Corrupt draft | Screen failure | Validation | Safe error, no overwrite `[P]` | Local access unavailable |
+| 12 | Stale query cache | Cross-account leak | `queryClient.clear()` | Local-only keys; no server seed `[P]` | Present during error until cleared |
+| 13 | Offline identity in API | Stale bearer request | Gate blocks today | Restricted route mounts no query; tests `[P]` | Future regression risk |
+| 14 | Protected record survives logout | Post-logout access | — | Owner clear + tombstone/epoch `[P]` | Deletion may be unverifiable `[U]` |
+| 15 | Authorization outlives intent | Stale access | — | Expiry + re-lock `[P]` + `[O]` | Window until expiry |
+| 16 | Prompt replay / stale result | Wrong user authorized | — | Generation invalidation `[P]` | Race window tested |
 
-Explicit statement: **biometric authentication does not make local storage invulnerable.** It raises the cost of access on a locked/borrowed device and binds the record to the device's current enrollment. It does not protect against a compromised OS, and it says nothing about server-side authorization or revocation.
+Biometrics raise the cost of access on a locked/borrowed device and bind the record to current enrollment. They do not make local storage invulnerable and do not prove server authorization or revocation. `[D]` + `[P]`
 
 ---
 
-## 11. Failure handling
+## 11. Failure handling and error taxonomy
 
-| Failure | Detection | Behavior | Data handling |
+### 11.1 Error taxonomy
+
+| Condition | Detection | Offline entry? | Behavior |
 |---|---|---|---|
-| No biometric hardware | capability check | Deny offline access; offer sign-in/retry | Keep record and draft |
-| Biometrics not enrolled | capability check | Deny; explain how to enroll | Keep |
-| Prompt cancelled | OS result | Return to locked; no error detail | Keep |
-| Prompt failed repeatedly | OS result | Remain locked; optional cooldown | Keep |
-| Record missing | read returns null | No offline access | Keep draft |
-| Record expired | `expiresAt <= now` | Deny; require reconnect | Keep draft; optionally clear record |
-| Record corrupt | strict parse fails | Deny | Keep; do not delete |
-| Owner mismatch | owner read | Deny | Keep both |
-| Draft corrupt | storage read `invalid` | Deny with safe message | Never overwrite/delete |
-| Draft missing | storage `missing` | Deny; do not fabricate | — |
-| Storage read error | `storage-error` | Deny; retry | Keep |
-| Connectivity returns mid-unlock | NetInfo | Abort unlock; run `session.restore()` | Keep |
-| Session 401 on reconnect | `/auth/me` | Delete token; clear offline auth | Keep draft (current logout policy) |
-| Logout cleanup fails | LogoutResult | Surface retry; do not claim sign-out | Keep |
+| Network failure | `/auth/me` no HTTP status `[C]` | **Yes**, if record exists | Offer unlock |
+| Server 5xx | HTTP status present `[C]` | **No** by default `[O]` | Show server-unavailable; retry online |
+| HTTP 401 | explicit `[C]` | No | Delete token; clear offline auth |
+| HTTP 403 | classified `server` `[C]` | No | Treat as authorization failure |
+| Local auth cancelled | prompt rejection `[D]` | n/a | Stay locked; generic message |
+| Local auth failed / lockout | prompt rejection `[D]` | n/a | Stay locked; retry later |
+| No biometric hardware | `canUseBiometricAuthentication() === false` `[D]` | n/a | Deny; explain |
+| No enrolled biometrics | same `[D]` | n/a | Deny; explain |
+| SecureStore auth failure | promise rejection `[D]` | n/a | Stay locked; not corruption |
+| SecureStore item missing/invalidated | `null` `[D]` | n/a | No offline access |
+| SecureStore storage failure | rejection other than auth / module error | n/a | Deny; retry |
+| Corrupt record | strict parse `[P]` | n/a | Deny; keep |
+| Owner mismatch | owner read `[C]` | n/a | Deny; keep |
+| Draft missing | storage `missing` `[C]` | n/a | Deny; do not fabricate |
+| Draft corrupt | storage `invalid` `[C]` | n/a | Deny; never overwrite |
+
+Only a verified **network** failure exposes the offline entry point. 401/403 are never an ordinary outage. 5xx handling is an explicit open decision (§14). `[O]`
+
+### 11.2 Failure behavior
+
+| Failure | Behavior | Data |
+|---|---|---|
+| Record expired | Deny; require reconnect | Keep draft |
+| `now < issuedAt` | Deny as clock anomaly | Keep |
+| Non-finite / negative / overflow timestamp | Deny | Keep |
+| `expiresAt <= issuedAt` | Deny | Keep |
+| Bad schema / unknown keys | Deny | Keep |
+| Completed + no ops | No recovery | Keep |
+| Corrupt draft | Safe error | Never overwrite/delete |
+| Logout cleanup fail | `cleanup-failed`; retry | Keep |
 
 ---
 
-## 12. Test and acceptance plan
+## 12. Expiry and device clock (Finding 4)
 
-### 12.1 Pure unit tests
+### 12.1 Product policy vs security guarantee
 
-- `LocalOfflineAuthorization` state machine: every transition in §7.3, including stale-generation discard.
-- Record parse/serialize: valid, unknown keys, wrong schema, empty/oversized, non-JSON.
-- Expiry boundary: `now == expiresAt`, `now < expiresAt`, `now > expiresAt`.
-- Triple-match: record/owner/draft user ids all combinations.
-- `resolveOfflineAccess` returns `none` for corrupted owner, missing owner, mismatched workout id.
-- Session boundary: assert offline authorization cannot mutate `SessionSnapshot`.
+- **Product policy (`[P]`):** after seven days (or the approved window), require reconnection and fresh server authentication before offline recovery is offered again.
+- **Security guarantee (`[U]`):** a purely local client **cannot** prove seven real-world days elapsed while offline using an ordinary mutable wall clock. `Date.now()` is user-settable; time-zone changes and manual changes shift it; monotonic clocks (`performance.now`, `SystemClock.elapsedRealtime`) reset on process/device restart and therefore cannot measure multi-day offline intervals. There is no trusted offline time source in the installed dependencies. `[C]` for availability, `[U]` for platform limits.
+- Therefore the seven-day figure is an **expiry policy under normal clock assumptions**, not a tamper-proof bound. Clock tampering is documented residual risk. `[P]` + `[U]`
 
-### 12.2 Integration tests (no device)
+### 12.2 Fail-closed validation
 
-- Cold start offline + valid record → unlock → `recoverableDraftWorkout` returns the workout → projection `source: 'local'`.
-- Offline mutations persist and `canAttemptServer` is false (coordinator test with `isServerAuthenticated: () => false`).
-- Assert no API call is made in restricted mode (mock `api` and `WebSocket`-free).
-- Reconnect → `session.restore()` success → full app; offline record ignored.
-- Reconnect → 401 → unauthenticated; offline record cleared.
-- Account switch: user B login clears user A's offline record and never reads A's draft.
-- Logout during `authorizing` does not publish `authorized`.
-- Corrupt draft/record never deletes data.
+Reject the record when any of: `issuedAt`/`expiresAt` not finite integers, `<= 0`, `> Number.MAX_SAFE_INTEGER`, `expiresAt <= issuedAt`, `expiresAt - issuedAt` implausibly large, `now < issuedAt` (rollback), or `now > expiresAt` (expiry). `[P]`
 
-### 12.3 Real-device tests (iOS + Android)
+### 12.3 Device restart / time zone
 
-- Face ID / Touch ID / fingerprint success.
-- Cancel and failure.
-- Device with no biometrics; device credential fallback (per decision).
-- Enrollment change invalidates the record (verify platform behavior).
-- Background → resume re-lock (per decision).
-- Device reboot offline → unlock again.
-- Web build: offline path denied.
+- Reboot does not change stored timestamps; the record remains subject to the wall clock. `[P]`
+- Time-zone changes do not affect epoch milliseconds. `[P]`
+- Manual clock changes can extend or trip expiry. Residual risk, not solvable locally. `[U]`
 
-### 12.4 Regression tests
+Do not invent a secure monotonic solution. None is available with current dependencies. `[U]`
 
-- Existing online restore, login, signup, logout, Rest Timer persistence.
-- Existing 625-test mobile suite, typecheck and lint stay green.
-- No change to `workoutKeys.detail` cache contents from local projection.
+---
 
-### 12.5 Acceptance criteria
+## 13. Test and acceptance plan
 
-- A cold start with no connectivity never sets `session.status = 'authenticated'`.
-- No API request is attempted while in restricted mode (instrument the axios client in tests).
-- No pending operation is replayed in restricted mode.
-- A non-owner account cannot recover the draft.
+### 13.1 Unit tests
+
+- Capability issuance: only issued objects validate; forged literals fail. `[P]`
+- Generation invalidation: background/logout/account-switch/online/opt-out. `[P]`
+- Record parse: valid, unknown key, wrong schema, empty, oversized, non-JSON. `[P]`
+- Timestamp fail-closed: rollback, expiry boundary, NaN/Infinity/overflow, `expiresAt <= issuedAt`. `[P]`
+- Triple match: all record/owner/draft user-id combinations. `[P]`
+- Workout-id match against snapshot and operation-only drafts. `[P]`
+- Completed policy: `in_progress` mutable; `completed`+ops read-only; `completed` no ops absent. `[P]`
+
+### 13.2 Integration tests
+
+- Cold start offline + valid record → unlock → projection `source: 'local'`; no API call. `[P]`
+- **Owner-only access cannot mutate**: coordinator called without a capability → `rejected: not-authorized`; storage unchanged; API not called. `[P]`
+- Forged capability literal → rejected. `[P]`
+- Capability for workout A mutating workout B → rejected. `[P]`
+- Capability for user A with owner B → rejected. `[P]`
+- Expired/invalidated capability → rejected. `[P]`
+- Valid `in_progress` capability → `persisted-pending`; no server send. `[P]`
+- `completed` draft + capability → mutation rejected. `[P]`
+- Reconnect success → full app; reconnect 401 → unauthenticated and offline auth cleared. `[P]`
+- Account switch clears/overwrites foreign record. `[P]`
+- Logout during unlock discards late success. `[P]`
+- Corrupt record/draft never deletes data. `[P]`
+
+### 13.3 Real-device tests (`[U]`)
+
+- Face ID / Touch ID / fingerprint success, cancel, failure, lockout.
+- No hardware / no enrollment → deny.
+- Enrollment change invalidates the record.
+- Background → re-lock.
+- Reboot offline → re-unlock.
+- Expo Go limitation confirmed; release/dev build with `faceIDPermission`.
+- Android deletion during logout: does it prompt? Does it succeed without auth? `[U]`
+- iOS deletion without prompt? `[U]`
+- Web: denied.
+
+### 13.4 Regression
+
+- Online restore, login, signup, logout, Rest Timer unchanged.
+- Existing 625-test suite, typecheck, lint green.
+- No local data written into `workoutKeys.detail`.
+
+### 13.5 Acceptance criteria
+
+- Cold start offline never sets `authenticated` or `user`.
+- No API request in restricted mode (instrument axios in tests).
+- No replay in restricted mode.
+- Owner-only local mutation impossible during restricted recovery.
+- Non-owner cannot recover.
 - Corrupt/missing state fails closed without deletion.
-- Online behavior is byte-for-byte unchanged for existing flows.
+- Completed drafts are read-only.
+- Online behavior unchanged.
 
 ---
 
-## 13. Implementation phases
+## 14. Revised implementation sequence
 
-Each phase is small, independently reviewable and revertible. **None is authorized yet.**
+None is authorized yet. Each phase is small, reviewable and revertible. `[P]`
 
-### 2B.4.1 — Offline authorization module (no UI)
+### 2B.4.1 — Pure authorization model and strict record validation
 
-- **Scope:** New `offline-workout-authorization.ts` with record types, strict parse, SecureStore adapter (`requireAuthentication: true`), pure state machine, expiry and triple-match helpers. No session or UI changes.
-- **Files:** new lib module + new tests; `app.json` may need Face ID usage text (approval item).
-- **Dependencies:** `expo-local-authentication` (approval item) for capability checks; `expo-secure-store` already present.
-- **Tests:** §12.1.
-- **Acceptance:** pure module tests green; no existing file changed.
-- **Risks:** platform behavior of `requireAuthentication` varies; verify early on devices.
-- **Rollback:** delete new module/tests.
+- **Scope:** new `offline-workout-authorization.ts`: record types, strict parse, timestamp validation, triple-match helper, capability issuance (WeakSet), generation invalidation. No SecureStore, no UI, no coordinator wiring.
+- **Files:** new lib + tests.
+- **Tests:** §13.1.
+- **Acceptance:** pure tests green; no existing file changed.
+- **Risks:** policy ambiguity; keep pure.
+- **Rollback:** delete module/tests.
 
-### 2B.4.2 — Record lifecycle on server auth
+### 2B.4.2 — Protected record adapter and platform investigation
 
-- **Scope:** After a verified `authenticated(user)` in `session.ts`/screen layer, write/refresh the record when a recoverable draft exists; clear a foreign record on account change.
-- **Files:** `session.ts` or a small coordinator wrapper; tests.
-- **Tests:** creation preconditions, account-change clearing, best-effort failure.
-- **Acceptance:** online flows unchanged; no record without a matching owner + draft.
-- **Risks:** touching `session.ts`; keep changes additive and behind a helper.
-- **Rollback:** remove the helper call.
+- **Scope:** SecureStore adapter with `requireAuthentication: true`; capability detection via `canUseBiometricAuthentication()`; classify `null` vs prompt rejection; deletion behavior probe.
+- **Files:** new adapter module + tests; no app config change in this phase.
+- **Dependencies:** none required; `expo-local-authentication` optional and not planned.
+- **Tests:** mocked adapter; document real-device probes for §13.3.
+- **Acceptance:** adapter never treats a rejection as corruption; missing/invalidated → absent.
+- **Risks:** platform variance; biometric-only limitation.
+- **Rollback:** delete adapter.
 
-### 2B.4.3 — Restricted route + SessionGate view
+### 2B.4.3 — Opt-in, provisioning, and account lifecycle
 
-- **Scope:** New `offline-recovery` gate view, dedicated `app/offline-workout.tsx`, no API queries.
-- **Files:** `session.ts` (`resolveSessionGateView`), `SessionGate.tsx`, new route, `_layout.tsx`.
-- **Tests:** §12.2 offline/reconnect.
-- **Acceptance:** offline cold start with no record still shows the current error; with a record offers unlock; tabs unreachable.
-- **Risks:** navigation regressions; cover with tests and manual QA.
-- **Rollback:** remove the view kind and route.
+- **Scope:** preferences toggle, provisioning/refresh rules, foreign-record overwrite on account switch, profile copy.
+- **Files:** preferences screen, provisioning helper, session integration point (additive), tests.
+- **Tests:** §13.2 provisioning/account-switch.
+- **Acceptance:** no record without opt-in + auth + owner + recoverable draft + biometrics.
+- **Risks:** touching session-adjacent code; keep additive.
+- **Rollback:** remove toggle and helper call.
 
-### 2B.4.4 — Restricted workout container
+### 2B.4.4 — Restricted SessionGate and route
 
-- **Scope:** Reuse the existing presentation component; wire local draft read + coordinator local persistence only.
-- **Files:** `app/offline-workout.tsx`, possibly a shared presentational extraction from `workout.tsx`.
-- **Tests:** local persistence, no send, corrupt/missing draft.
-- **Acceptance:** pixel-identical presentation for the same data; no server call.
-- **Risks:** accidental query mounting; assert in tests.
+- **Scope:** `offline-recovery` gate view, `app/offline-workout.tsx`, no API queries.
+- **Files:** `session.ts` (`resolveSessionGateView`), `SessionGate.tsx`, `_layout.tsx`, new route.
+- **Tests:** §13.2 offline/reconnect.
+- **Acceptance:** network-only entry; tabs unreachable; 401/403/5xx do not enter.
+- **Risks:** navigation regressions.
+- **Rollback:** remove view/route.
+
+### 2B.4.5 — Coordinator-level local authorization enforcement
+
+- **Scope:** add capability to coordinator deps; validate at `resolveOwnerForLocalPersist`; reject completed mutability; preserve server path.
+- **Files:** `workout-mutation-coordinator.ts`, tests.
+- **Tests:** owner-only rejected; forged/expired/wrong-workout rejected; valid offline persists; no API; server path unchanged.
+- **Acceptance:** no owner-only mutation path in restricted mode.
+- **Risks:** security-critical; land with tests first.
+- **Rollback:** remove deps branch; keep the default `null` capability (deny).
+
+### 2B.4.6 — Restricted container and completed read-only behavior
+
+- **Scope:** reuse presentation; local draft reads via the offline loader; read-only for `completed`.
+- **Files:** `app/offline-workout.tsx`, extraction from `workout.tsx`.
+- **Tests:** completed read-only; corrupt/missing; no server query.
+- **Acceptance:** pixel-identical presentation; no mutations on completed.
+- **Risks:** accidental query mount.
 - **Rollback:** revert container.
 
-### 2B.4.5 — Logout/account cleanup
+### 2B.4.7 — Logout and account-switch cleanup
 
-- **Scope:** Clear the offline record in the existing pre-revocation cleanup; generation-safe.
+- **Scope:** protected delete attempt, owner clear/epoch rotation, `cleanup-failed` reporting, generation-safe races.
 - **Files:** `profileLogout.ts`, `logout.ts` (optional action), tests.
-- **Tests:** race tests, cleanup-failed path, Rest Timer regression.
-- **Acceptance:** Rest Timer semantics unchanged; cleanup failures are not silent.
-- **Risks:** logout is security-sensitive; require separate approval.
-- **Rollback:** remove the added cleanup action.
+- **Tests:** race tests; cleanup-failed; Rest Timer regression.
+- **Acceptance:** surviving protected record is unusable after logout; Rest Timer unchanged.
+- **Risks:** security-sensitive; separate approval.
+- **Rollback:** remove cleanup action.
 
-### 2B.4.6 — Device validation and hardening
+### 2B.4.8 — Physical-device validation
 
-- **Scope:** Real-device matrix (§12.3), copy review, expiry tuning.
-- **Acceptance:** all §12.5 criteria met.
+- **Scope:** full §13.3 matrix, copy review, expiry tuning, deletion semantics.
+- **Acceptance:** §13.5 on iOS and Android.
 - **Rollback:** feature flag / remove route.
 
-**Phase 2C remains out of scope.** No replay, drain, retry, background sync or dead-letter UI is part of any 2B.4 phase.
+Phase 2C remains out of scope.
 
 ---
 
-## 14. Open decisions requiring explicit approval
+## 15. Open decisions requiring approval
 
-| # | Decision | Options | Recommendation |
-|---|---|---|---|
-| 1 | Build offline cold-start recovery at all? | D (no) vs C (hybrid) | **C**, opt-in, only if the product needs gym-basement recovery |
-| 2 | Unlock mechanism | Biometrics only vs biometrics + device credential fallback | Biometrics with **device-credential fallback** on supported devices; deny when neither |
-| 3 | Expiry window | 1 h / 24 h / 7 d | **7 days**, then require reconnect |
-| 4 | Re-lock on background | Never / after N minutes / immediately | **Immediately on background** (drop in-memory authorization; re-prompt on resume) |
-| 5 | Enrollment mode | Auto vs user opt-in | **User opt-in** ("Keep this workout available offline") |
-| 6 | Logout cleanup | Keep record vs clear record | **Clear** (requires approved logout change) |
-| 7 | Draft-at-rest protection | Plaintext AsyncStorage vs encrypt | Consider encryption later; no secrets in draft today |
-| 8 | `expo-local-authentication` dependency | Add vs avoid | Add (needed for capability/enrollment checks) |
-| 9 | Scope of server errors | Network-only vs network+server | **Network-only**; a server 5xx is not a green light for offline |
-| 10 | Where restricted UI lives | Separate route vs SessionGate mode | **Separate route** outside tabs |
+| # | Decision | Options | Recommendation | Status |
+|---|---|---|---|---|
+| 1 | Build offline cold-start recovery? | D vs C | C, opt-in | `[O]` |
+| 2 | Unlock mechanism | Biometric-only vs device-credential fallback | **Biometric-only** with current APIs; fallback needs a custom native module | `[O]` |
+| 3 | Expiry window | 1 h / 24 h / 7 d | 7 d as **product policy only** | `[O]` |
+| 4 | Re-lock on background | Never / N minutes / immediate | Immediate | `[O]` |
+| 5 | Enrollment mode | Auto vs opt-in | Opt-in | `[O]` |
+| 6 | Logout cleanup | Keep vs clear owner + attempt delete | Clear owner + attempt delete | `[O]` |
+| 7 | Draft at-rest encryption | Plaintext vs encrypt | Decide later; no secrets today | `[O]` |
+| 8 | Add `expo-local-authentication` | Yes/No | **No** for core; optional for UX only | `[O]` |
+| 9 | 5xx handling | Deny vs separate policy | Deny offline by default | `[O]` |
+| 10 | Restricted UI location | Separate route vs gate mode | Separate route | `[O]` |
+| 11 | Completed-with-ops | Read-only vs recover-mutable | **Read-only** | `[O]` |
+| 12 | Face ID config permission | Add `faceIDPermission` now vs later | Later, with device phase | `[O]` |
 
-If decision 1 is "no", this report should be treated as the documented rationale for Option D and no implementation follows.
-
----
-
-## 15. Risks and known limitations
-
-- **Remote revocation is unknowable offline.** If the account is disabled or the session revoked while the device is offline, the app cannot know until reconnect. Expiry and re-validation bound, but do not eliminate, this window. The UX must say so.
-- **Biometrics are a local gate, not server authorization.** They do not prove the account is still valid.
-- **A compromised OS defeats client-side controls.** No claim of invulnerability.
-- **Draft is plaintext in AsyncStorage.** Workout contents are readable on a compromised device; the design adds no secrets to it, but encryption is a separate decision.
-- **Platform variance.** `SecureStore.requireAuthentication` and biometric-enrollment invalidation must be verified on the exact iOS/Android versions supported; behavior differs.
-- **Web is unsupported** for this mode and must fail closed.
-- **Single draft per user** means offline recovery cannot choose among multiple workouts; that matches the current storage model.
-- **No merge semantics.** While unresolved operations exist, the local snapshot wins; server changes are not merged until Phase 2C.
-- **Logout change is a semantic change** and is therefore isolated as an approval item.
-- **No implementation has been validated on device** in this phase; all platform claims are proposed, not measured.
+If decision 1 is "no", this report becomes the documented rationale for Option D and no implementation follows.
 
 ---
 
-## 16. Explicit conditions for starting Phase 2C
+## 16. Risks and known limitations
 
-Phase 2C (replay / drain / retry / reconciliation) must not begin until **all** of the following hold:
-
-1. Phase 2B.4 decisions 1–10 are approved and, if Option C is chosen, 2B.4.1–2B.4.6 are implemented and device-tested.
-2. A freshly validated server session (`session.user.id`) exists at the moment of replay.
-3. `session.user.id === draft.userId === offline authorization userId` (owner match).
-4. Connectivity is `online` and the coordinator's `canAttemptServer` returns true.
-5. The queue's blocking semantics are preserved: `ambiguous`, `server_rejected` and `confirmed_unfinalized` operations are never silently dropped, auto-retried or reordered.
-6. Explicit user-visible reconciliation/decision UX is designed and approved for rejected operations.
-7. No operation is replayed from a restricted offline session, ever.
-8. The existing 625-test suite plus the new 2B.4 tests are green and typecheck/lint pass.
-
-Until then, the current behavior stands: rejected/ambiguous operations block the queue, and offline access (if approved) is read/continue-only.
+- **Remote revocation is unknowable offline.** Expiry and re-validation bound but do not eliminate the window. `[U]`
+- **Biometrics are a local gate, not server authorization.** `[P]`
+- **A compromised OS defeats client controls.** `[P]`
+- **Clock tampering is unsolvable locally.** Seven days is policy, not proof. `[U]`
+- **No device-credential fallback** with the installed SecureStore API. Devices without biometrics cannot use offline recovery under the recommended design. `[D]` + `[O]`
+- **Deletion semantics are not fully documented** (iOS) and may prompt (Android). Logout must rely on the owner-clear fail-safe, not on deletion success. `[D]` + `[U]`
+- **Draft is plaintext in AsyncStorage.** Encryption is a separate decision. `[C]` + `[O]`
+- **Platform variance** must be tested on physical iOS/Android; simulators do not enforce biometric retrieval. `[D]`
+- **Web is unsupported.** `[D]`
+- **Single active workout** by design. `[C]`
+- **No merge semantics** until Phase 2C. `[C]`
+- **Owner-record write race after login** already exists; offline provisioning must not amplify it. `[C]`
+- **No implementation or device validation** has occurred in this phase.
 
 ---
 
-## Appendix A — Verified vs proposed
+## 17. Explicit conditions for starting Phase 2C
 
-| Claim | Status |
+Phase 2C must not begin until all hold:
+
+1. Offline authorization is independently implemented and validated, or explicitly dropped (Option D).
+2. No owner-only local mutation path can bypass the coordinator capability. `[C]` gap closed and tested.
+3. API requests and replay are impossible in restricted mode, proven by tests.
+4. Account isolation passes tests.
+5. Logout and stale-unlock race tests pass; a protected record is unusable after logout.
+6. Device-specific SecureStore behavior (prompt, deletion, enrollment invalidation) is verified on iOS and Android.
+7. iOS and Android device testing passes.
+8. Online authentication, workout and Rest Timer behavior remain intact.
+9. All existing and new tests, typecheck and lint pass.
+10. Rejected/ambiguous/confirmed-unfinalized reconciliation UX is designed and approved separately.
+
+Do not implement Phase 2C.
+
+---
+
+## Appendix A — Claim status table
+
+| Claim | Tag |
 |---|---|
-| Offline cold start cannot reach the workout screen | **Verified** (`SessionGate` + `restore` + `resolveSessionGateView`) |
-| Stored token is not validated offline | **Verified** (`/auth/me` failure → `error`) |
-| Draft is user-scoped, validated, recoverable without server detail | **Verified** (`workout-draft-storage.ts`, `workout-draft-projection.ts`) |
-| Coordinator already separates local persistence from server sends | **Verified** (`resolveOwnerForLocalPersist`, `canAttemptServer`, `canSendNow`) |
-| Logout does not clear draft or owner | **Verified** (`profileLogout.ts`) |
-| No biometrics/local-auth dependency or configuration exists | **Verified** (`package.json`, `app.json`, grep) |
-| `SecureStore.requireAuthentication` provides OS-bound access and enrollment invalidation | **Proposed / to verify on device** |
-| Expiry, re-lock, opt-in behavior | **Proposed** (approval items) |
-| Restricted route reuse of the workout presentation | **Proposed** |
+| Offline cold start blocks before routes | `[C]` |
+| `/auth/me` network failure → `error(network)` | `[C]` |
+| Token may remain in memory during error state; axios attaches it | `[C]` |
+| Draft is user-scoped, validated, recoverable | `[C]` |
+| `recoverableDraftWorkout` returns completed-with-any-ops | `[C]` |
+| Coordinator allows owner-only local persistence when unauthenticated | `[C]` (test `:251`) |
+| Logout clears only Rest Timer | `[C]` |
+| SecureStore `requireAuthentication` = iOS `biometryCurrentSet`, Android user-auth-required | `[D]` |
+| Protected read prompts; prompt rejection is an auth outcome | `[D]` |
+| Enrollment change invalidates the key | `[D]` |
+| `canUseBiometricAuthentication()` exists | `[D]` |
+| No device-credential fallback for protected read | `[D]` + `[U]` |
+| `LocalAuthentication` success does not authorize SecureStore read | `[D]` |
+| Deletion may require authentication (Android); iOS undocumented | `[D]` + `[U]` |
+| Fixed key design | `[P]` |
+| Capability/WeakSet coordinator boundary | `[P]` |
+| Seven-day expiry as policy only | `[P]` + `[U]` |
+| Completed read-only policy | `[P]` |
+| Opt-in lifecycle, error taxonomy, races | `[P]` |
+| All decisions in §15 | `[O]` |
 
 ## Appendix B — Explicit non-goals
 
-No implementation during Phase 2B.4; no authentication/session change; no SecureStore/AsyncStorage schema change; no logout behavior change; no SessionGate/navigation change; no biometric dependency install; no backend change; no migration; no Phase 2C replay; no commit/push.
+No implementation in this phase; no session/auth change; no SecureStore/AsyncStorage schema change; no logout behavior change; no SessionGate/navigation change; no dependency install; no app config change; no backend change; no migration; no Phase 2C replay; no commit/push.
