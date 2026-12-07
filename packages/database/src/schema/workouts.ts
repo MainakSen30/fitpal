@@ -53,12 +53,18 @@ export const workoutSets = pgTable(
     reps: integer("reps"),
     weightKg: numeric("weight_kg", { precision: 10, scale: 3 }),
     completed: boolean("completed").default(false).notNull(),
+    clientOpId: uuid("client_op_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => ({
     workoutExerciseIdIdx: index("idx_workout_sets_workout_exercise_id").on(table.workoutExerciseId),
     workoutExerciseSetNumberIdx: uniqueIndex("workout_sets_workout_exercise_id_set_number_unique").on(table.workoutExerciseId, table.setNumber),
+    // NULL operation IDs stay valid and are not indexed; a supplied ID is
+    // unique across all sets so a retried create can never insert twice.
+    clientOpIdIdx: uniqueIndex("workout_sets_client_op_id_unique")
+      .on(table.clientOpId)
+      .where(sql`client_op_id is not null`),
   }),
 );
 

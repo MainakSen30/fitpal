@@ -35,9 +35,13 @@ export function createVerifyScreenService(deps: VerifyScreenServiceDeps = {}) {
   const saveSessionToken = baseStorage.saveSessionToken.bind(baseStorage);
   const storage: SignupStorageAdapter = {
     ...baseStorage,
-    saveSessionToken: async (token) => {
+    saveSessionToken: async (token, user) => {
       await saveSessionToken(token);
-      session.establish(token);
+      const u =
+        user && typeof user === 'object' && typeof (user as { id?: unknown }).id === 'string'
+          ? (user as { id: string } & Record<string, unknown>)
+          : null;
+      session.establish(token, u);
     },
   };
   const service = createSignupService({ ...storage, post: deps.post ?? createSignupPost() });

@@ -26,6 +26,19 @@ export default function RootLayout() {
           <Stack.Screen name="index" />
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="routine/[id]" />
+          <Stack.Screen name="routine-builder" />
+          <Stack.Screen name="weekly-plan-builder" />
+          <Stack.Screen name="logbook/[id]" />
+          <Stack.Screen name="logbook/exercises" />
+          <Stack.Screen name="logbook/exercise/[id]" />
+          <Stack.Screen name="logbook/records" />
+          <Stack.Screen name="profile/personal" />
+          <Stack.Screen name="profile/health" />
+          <Stack.Screen name="profile/goals" />
+          <Stack.Screen name="profile/diet" />
+          <Stack.Screen name="profile/preferences" />
+          <Stack.Screen name="profile/security" />
         </Stack>
       </SessionGate>
     </QueryClientProvider>

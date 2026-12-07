@@ -51,12 +51,14 @@ export type PendingLoadResult =
   | { kind: 'loaded'; pending: PendingSignup }
   | { kind: 'failed' };
 
+import type { SessionUser } from './session';
+
 export type SignupActions = {
   post: (request: SignupRequest) => Promise<SignupHttpResponse>;
   loadPending: () => Promise<PendingSignup | null>;
   savePending: (pending: PendingSignup) => Promise<void>;
   clearPending: () => Promise<void>;
-  saveSessionToken: (token: string) => Promise<void>;
+  saveSessionToken: (token: string, user?: SessionUser | null) => Promise<void>;
   now?: () => number;
 };
 
@@ -564,7 +566,12 @@ export function createSignupService(actions: SignupActions) {
       if (response.status === 200) {
         const token = stringField(recordOf(response.data), 'token');
         if (!token) return { kind: 'unexpectedServerError' };
-        if (!(await persist(() => actions.saveSessionToken(token)))) {
+        const user = (recordOf(response.data)?.user ?? undefined) as SessionUser | undefined;
+        const verifiedUser: SessionUser | null | undefined =
+          user && typeof user === 'object' && typeof (user as { id?: unknown }).id === 'string'
+            ? (user as SessionUser)
+            : undefined;
+        if (!(await persist(() => actions.saveSessionToken(token, verifiedUser ?? undefined)))) {
           // The OTP is consumed and the account is verified. The pending record
           // is no longer usable, so clear it and point the user to password login.
           const cleaned = await clearLogicalPending(revision, () => actions.clearPending());

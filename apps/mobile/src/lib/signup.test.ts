@@ -270,7 +270,7 @@ describe('createSignupService.verify', () => {
       url: '/auth/signup/verify',
       body: { userId: 'user-123', channel: 'email', code: '123456' },
     });
-    expect(actions.saveSessionToken).toHaveBeenCalledWith('session-token');
+    expect(actions.saveSessionToken).toHaveBeenCalledWith('session-token', { id: 'user-123' });
     expect(actions.clearPending).toHaveBeenCalledTimes(1);
   });
 
@@ -382,7 +382,7 @@ describe('createSignupService.verify', () => {
       kind: 'verified',
       pendingCleanupFailed: true,
     });
-    expect(actions.saveSessionToken).toHaveBeenCalledWith('session-token');
+    expect(actions.saveSessionToken).toHaveBeenCalledWith('session-token', undefined);
     expect(actions.clearPending).toHaveBeenCalledTimes(1);
   });
 
@@ -1037,7 +1037,7 @@ describe('shared signup coordinator', () => {
       kind: 'verified',
       pendingCleanupFailed: true,
     });
-    expect(actionsA.saveSessionToken).toHaveBeenCalledWith('session-token');
+    expect(actionsA.saveSessionToken).toHaveBeenCalledWith('session-token', undefined);
 
     const serviceB = createSignupService(actionsB);
     expect(await serviceB.loadPending()).toEqual({ kind: 'none' });

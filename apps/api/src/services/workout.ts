@@ -17,6 +17,83 @@ function invalidReorder() {
   return new ApiError("Invalid reorder", 400);
 }
 
+type AddSetData = {
+  reps?: number;
+  weightKg?: number;
+  completed?: boolean;
+  clientOpId?: string;
+};
+
+function clientOpConflict() {
+  return new ApiError("Operation ID already used with different data", 409);
+}
+
+/** numeric(10,3) rounds a supplied weight; compare at the stored precision. */
+function sameWeightKg(stored: string | null, requested: number | undefined) {
+  if (stored === null) return requested == null;
+  return requested != null && Math.abs(Number(stored) - requested) <= 0.0005;
+}
+
+function setMatchesRequest(
+  set: typeof workoutSets.$inferSelect,
+  workoutExerciseId: string,
+  data: AddSetData,
+) {
+  return (
+    set.workoutExerciseId === workoutExerciseId &&
+    set.reps === (data.reps ?? null) &&
+    sameWeightKg(set.weightKg, data.weightKg) &&
+    set.completed === (data.completed ?? false)
+  );
+}
+
+function isClientOpIdConflict(error: unknown) {
+  const value = error as { code?: string; constraint_name?: string } | null;
+  return value?.code === "23505" && value.constraint_name === "workout_sets_client_op_id_unique";
+}
+
+/**
+ * Resolve a replay before the active-workout check: a set created just before
+ * the workout was completed must still be returned on retry. The operation ID
+ * is globally unique, so reuse for another workout or user is a conflict.
+ */
+async function findSetReplay(
+  userId: string,
+  workoutId: string,
+  workoutExerciseId: string,
+  data: AddSetData,
+): Promise<typeof workoutSets.$inferSelect | null> {
+  if (!data.clientOpId) return null;
+
+  const [set] = await db
+    .select()
+    .from(workoutSets)
+    .where(eq(workoutSets.clientOpId, data.clientOpId))
+    .limit(1);
+  if (!set) return null;
+
+  const [ownedWorkout] = await db
+    .select({ id: workouts.id })
+    .from(workouts)
+    .where(and(eq(workouts.id, workoutId), eq(workouts.userId, userId)))
+    .limit(1);
+  if (!ownedWorkout) throw notFound("Workout");
+
+  const [ownedExercise] = await db
+    .select({ id: workoutExercises.id })
+    .from(workoutExercises)
+    .where(
+      and(
+        eq(workoutExercises.id, set.workoutExerciseId),
+        eq(workoutExercises.workoutId, workoutId),
+      ),
+    )
+    .limit(1);
+  if (!ownedExercise || !setMatchesRequest(set, workoutExerciseId, data)) throw clientOpConflict();
+
+  return set;
+}
+
 /** The workout iff it exists AND belongs to this user. */
 async function getOwnedWorkout(userId: string, workoutId: string) {
   const [workout] = await db
@@ -227,44 +304,60 @@ export async function reorderExercises(userId: string, workoutId: string, items:
   });
 }
 
-export async function addSet(userId: string, workoutId: string, workoutExerciseId: string, data: { reps?: number; weightKg?: number; completed?: boolean }) {
-  return db.transaction(async (tx) => {
-    await getActiveWorkoutForUpdate(userId, workoutId, tx);
+export async function addSet(userId: string, workoutId: string, workoutExerciseId: string, data: AddSetData) {
+  // A retry may arrive after the workout was completed, so resolve the replay
+  // before the "no edits after finish" check.
+  const replay = await findSetReplay(userId, workoutId, workoutExerciseId, data);
+  if (replay) return replay;
 
-    const [exercise] = await tx
-      .select({ id: workoutExercises.id })
-      .from(workoutExercises)
-      .where(
-        and(
-          eq(workoutExercises.id, workoutExerciseId),
-          workoutExerciseInOwnedWorkout(userId, workoutId, tx),
-        ),
-      )
-      .limit(1)
-      .for("update");
-    if (!exercise) throw notFound("Workout exercise");
+  try {
+    return await db.transaction(async (tx) => {
+      await getActiveWorkoutForUpdate(userId, workoutId, tx);
 
-    const [last] = await tx
-      .select({ setNumber: workoutSets.setNumber })
-      .from(workoutSets)
-      .where(eq(workoutSets.workoutExerciseId, workoutExerciseId))
-      .orderBy(desc(workoutSets.setNumber))
-      .limit(1);
+      const [exercise] = await tx
+        .select({ id: workoutExercises.id })
+        .from(workoutExercises)
+        .where(
+          and(
+            eq(workoutExercises.id, workoutExerciseId),
+            workoutExerciseInOwnedWorkout(userId, workoutId, tx),
+          ),
+        )
+        .limit(1)
+        .for("update");
+      if (!exercise) throw notFound("Workout exercise");
 
-    const [set] = await tx
-      .insert(workoutSets)
-      .values({
-        workoutExerciseId,
-        setNumber: nextNumber(last?.setNumber, 1),
-        reps: data.reps ?? null,
-        // numeric columns flow as strings through drizzle; boundary converts
-        weightKg: data.weightKg != null ? String(data.weightKg) : null,
-        completed: data.completed ?? false,
-      })
-      .returning();
+      const [last] = await tx
+        .select({ setNumber: workoutSets.setNumber })
+        .from(workoutSets)
+        .where(eq(workoutSets.workoutExerciseId, workoutExerciseId))
+        .orderBy(desc(workoutSets.setNumber))
+        .limit(1);
 
-    return set;
-  });
+      const [set] = await tx
+        .insert(workoutSets)
+        .values({
+          workoutExerciseId,
+          setNumber: nextNumber(last?.setNumber, 1),
+          reps: data.reps ?? null,
+          // numeric columns flow as strings through drizzle; boundary converts
+          weightKg: data.weightKg != null ? String(data.weightKg) : null,
+          completed: data.completed ?? false,
+          clientOpId: data.clientOpId ?? null,
+        })
+        .returning();
+
+      return set;
+    });
+  } catch (error) {
+    if (!isClientOpIdConflict(error)) throw error;
+
+    // A concurrent request inserted the same operation first. The failed
+    // transaction is rolled back, so read the winning row and return it.
+    const winner = await findSetReplay(userId, workoutId, workoutExerciseId, data);
+    if (winner) return winner;
+    throw clientOpConflict();
+  }
 }
 
 export async function updateSet(userId: string, workoutId: string, setId: string, data: { reps?: number; weightKg?: number; completed?: boolean }) {
@@ -309,7 +402,9 @@ export async function removeSet(userId: string, workoutId: string, setId: string
 
 export async function completeWorkout(userId: string, workoutId: string) {
   const workout = await getOwnedWorkout(userId, workoutId);
-  if (workout.status === "completed") throw new Error("Workout already completed");
+  // Repeating a completed workout is a no-op success: a retried request must
+  // not report failure or write again.
+  if (workout.status === "completed") return workout;
 
   const [completed] = await db
     .update(workouts)

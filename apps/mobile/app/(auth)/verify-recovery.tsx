@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import type { TextInputInstance } from 'react-native';
+import { Alert, StyleSheet, View, type TextInputInstance } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import {
   AuthBrand,
   AuthButton,
+  AuthHeading,
+  AuthPasswordField,
   AuthScreen,
   AuthTextButton,
 } from '../../src/components/auth/AuthUI';
 import { OtpInput, OtpMessage, OtpScreen } from '../../src/components/auth/OtpUI';
+import { ScreenEntrance } from '../../src/components/ui/ScreenEntrance';
 import { publicApi } from '../../src/lib/api';
 import {
   isOtpComplete,
@@ -17,9 +20,11 @@ import {
 } from '../../src/lib/otp';
 import {
   createRecoveryPost,
+  resetRecoveryPassword,
   sendRecoveryCode,
   verifyRecoveryCode,
 } from '../../src/lib/recovery';
+import { spacing } from '../../src/theme/tokens';
 
 const recoveryPost = createRecoveryPost(publicApi);
 
@@ -35,8 +40,13 @@ export default function VerifyRecoveryScreen() {
   const [cooldown, setCooldown] = useState(60);
   // Reset grant stays in memory only. No session, SecureStore or log is involved.
   const [resetGrant, setResetGrant] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
   const verifyRef = useRef(false);
   const resendRef = useRef(false);
+  const resetRef = useRef(false);
   const otpRef = useRef<TextInputInstance | null>(null);
 
   useEffect(() => {
@@ -102,6 +112,90 @@ export default function VerifyRecoveryScreen() {
     }
   };
 
+  const onReset = async () => {
+    if (resetRef.current || !resetGrant) return;
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      setResetError('Use a new password between 8 and 128 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setResetError('Passwords do not match.');
+      return;
+    }
+    resetRef.current = true;
+    setResetting(true);
+    setResetError(null);
+    try {
+      const result = await resetRecoveryPassword(resetGrant, newPassword, recoveryPost);
+      if (result.kind === 'reset') {
+        Alert.alert('Password updated', 'Sign in with your new password.', [
+          { text: 'Sign in', onPress: () => router.replace('/(auth)/login') },
+        ]);
+        return;
+      }
+      setResetError(result.message);
+    } finally {
+      setResetting(false);
+      resetRef.current = false;
+    }
+  };
+
+  if (resetGrant) {
+    return (
+      <AuthScreen>
+        <ScreenEntrance>
+          <AuthBrand />
+          <AuthHeading
+            title="Set a new password"
+            subtitle="Your code is verified. Choose a new password for your FitPal account."
+          />
+        </ScreenEntrance>
+
+        <ScreenEntrance delay={80}>
+          <View style={styles.form}>
+            <AuthPasswordField
+              label="New password"
+              value={newPassword}
+              onChangeText={(value) => {
+                setNewPassword(value);
+                setResetError(null);
+              }}
+              placeholder="At least 8 characters"
+              autoCapitalize="none"
+              autoComplete="new-password"
+              returnKeyType="next"
+              error={resetError ?? undefined}
+            />
+
+            <AuthPasswordField
+              label="Confirm password"
+              value={confirmPassword}
+              onChangeText={(value) => {
+                setConfirmPassword(value);
+                setResetError(null);
+              }}
+              placeholder="Repeat your new password"
+              autoCapitalize="none"
+              autoComplete="new-password"
+              returnKeyType="done"
+              onSubmitEditing={onReset}
+            />
+
+            <AuthButton
+              title={resetting ? 'Updating password' : 'Update password'}
+              loading={resetting}
+              disabled={resetting}
+              onPress={onReset}
+              style={styles.cta}
+            />
+
+            <AuthTextButton label="Back to sign in" href="/(auth)/login" />
+          </View>
+        </ScreenEntrance>
+      </AuthScreen>
+    );
+  }
+
   return (
     <OtpScreen
       backHref="/(auth)/forgot-password"
@@ -149,3 +243,13 @@ export default function VerifyRecoveryScreen() {
     </OtpScreen>
   );
 }
+
+const styles = StyleSheet.create({
+  form: {
+    gap: spacing.md,
+    marginTop: spacing.lg,
+  },
+  cta: {
+    marginTop: spacing.sm,
+  },
+});

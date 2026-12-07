@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { useSyncExternalStore } from 'react';
 import { API_URL } from './api-url';
 import { AUTH_TOKEN_KEY } from './signup-storage';
+import { recordLocalWorkoutDraftOwner } from './workout-draft-owner';
 
 export type SessionUser = {
   id: string;
@@ -99,7 +100,15 @@ export function createSessionController(options: {
   let token: string | null = null;
   let revision = 0;
   let pendingRestore: Promise<void> | null = null;
+  let pendingRestoreRevision: number | null = null;
   let pendingInvalidation: Promise<boolean> | null = null;
+  let pendingInvalidationRevision: number | null = null;
+  /** In-flight identity bootstrap for the current token/generation (single-flight). */
+  let pendingIdentity: Promise<void> | null = null;
+  let pendingIdentityToken: string | null = null;
+  let pendingIdentityRevision: number | null = null;
+  /** Server revoked the token and only local SecureStore deletion is outstanding. */
+  let pendingLogoutCleanup = false;
   const listeners = new Set<() => void>();
 
   function publish(next: SessionSnapshot): void {
@@ -120,54 +129,198 @@ export function createSessionController(options: {
     return token;
   }
 
+  function clearPendingIdentity(): void {
+    pendingIdentity = null;
+    pendingIdentityToken = null;
+    pendingIdentityRevision = null;
+  }
+
+  function clearPendingIdentityIfMatches(t: string | null, rev: number | null): void {
+    if (pendingIdentityToken === t && pendingIdentityRevision === rev) {
+      clearPendingIdentity();
+    }
+  }
+
+  function clearPendingRestore(): void {
+    pendingRestore = null;
+    pendingRestoreRevision = null;
+  }
+
+  async function runIdentityBootstrap(expectedToken: string, expectedRevision: number): Promise<void> {
+    let result: SessionValidation;
+    try {
+      result = await options.validate(expectedToken);
+    } catch {
+      result = { kind: 'server' };
+    }
+
+    if (expectedRevision !== revision || token !== expectedToken) return;
+    // Clear single-flight before notifying listeners so an immediate retry never reuses this settled task.
+    clearPendingIdentityIfMatches(expectedToken, expectedRevision);
+
+    if (result.kind === 'authenticated') {
+      // Record local draft owner only after server-resolved identity. Best-effort; never blocks auth.
+      void recordLocalWorkoutDraftOwner(result.user.id);
+      publish(authenticated(result.user));
+      return;
+    }
+    if (result.kind === 'unauthorized' || result.kind === 'no-session') {
+      await invalidate(expectedToken);
+      return;
+    }
+    // Preserve authenticated session (token present) but unresolved identity; allow retry without logout.
+    if (result.kind === 'network') {
+      publish({ status: 'authenticated', user: null, errorReason: 'network' });
+      return;
+    }
+    if (result.kind === 'server') {
+      publish({ status: 'authenticated', user: null, errorReason: 'server' });
+      return;
+    }
+  }
+
+  function startIdentityBootstrap(expectedToken: string, expectedRevision: number): Promise<void> {
+    if (
+      pendingIdentity
+      && pendingIdentityToken === expectedToken
+      && pendingIdentityRevision === expectedRevision
+    ) {
+      return pendingIdentity;
+    }
+    if (expectedRevision !== revision || token !== expectedToken) {
+      return Promise.resolve();
+    }
+    const shouldClearError =
+      snapshot.status === 'authenticated' && !snapshot.user && snapshot.errorReason !== undefined;
+    pendingIdentityToken = expectedToken;
+    pendingIdentityRevision = expectedRevision;
+    const task = (async () => {
+      try {
+        await runIdentityBootstrap(expectedToken, expectedRevision);
+      } finally {
+        clearPendingIdentityIfMatches(expectedToken, expectedRevision);
+      }
+    })();
+    pendingIdentity = task;
+    if (shouldClearError && expectedRevision === revision && token === expectedToken) {
+      publish(authenticated(null));
+    }
+    return task;
+  }
+
+  function bootstrapIdentity(): Promise<void> {
+    const t = token;
+    if (!t) return Promise.resolve();
+    if (snapshot.status !== 'authenticated') return Promise.resolve();
+    if (snapshot.user) return Promise.resolve();
+    return startIdentityBootstrap(t, revision);
+  }
+
   function establish(nextToken: string, user: SessionUser | null = null): boolean {
     if (typeof nextToken !== 'string' || nextToken.length === 0) return false;
     revision += 1;
+    pendingLogoutCleanup = false;
     token = nextToken;
+    clearPendingRestore();
+    if (user) {
+      // Server-resolved user provided by caller (login/signup verification). Record owner best-effort.
+      void recordLocalWorkoutDraftOwner(user.id);
+      clearPendingIdentity();
+    }
     publish(authenticated(user));
+    if (!user) {
+      void startIdentityBootstrap(nextToken, revision);
+    }
     return true;
   }
 
   /** Logout already revoked and deleted the token; only the in-memory state changes. */
   function logoutCompleted(): void {
     revision += 1;
+    pendingLogoutCleanup = false;
     token = null;
+    clearPendingRestore();
+    clearPendingIdentity();
     publish(UNAUTHENTICATED);
   }
 
+  /**
+   * The server already revoked `expectedToken`, so it can never authenticate
+   * again. Drop it from memory synchronously and keep the gate loading until
+   * the logout flow reports whether local SecureStore deletion finished.
+   * Returns false when a newer session has replaced the token.
+   */
+  function remoteRevoked(expectedToken: string): boolean {
+    if (!token || token !== expectedToken) return false;
+    pendingLogoutCleanup = true;
+    revision += 1;
+    token = null;
+    clearPendingRestore();
+    clearPendingIdentity();
+    publish(LOADING);
+    return true;
+  }
+
+  /** Local token deletion failed after the server revoked the session. */
+  function localCleanupFailed(): void {
+    if (!pendingLogoutCleanup) return;
+    pendingLogoutCleanup = false;
+    revision += 1;
+    clearPendingRestore();
+    clearPendingIdentity();
+    publish(failed('cleanup'));
+  }
+
   function invalidate(expectedToken?: string): Promise<boolean> {
-    if (pendingInvalidation) return pendingInvalidation;
+    if (pendingInvalidation && pendingInvalidationRevision === revision) {
+      return pendingInvalidation;
+    }
     if (expectedToken !== undefined && (!token || expectedToken !== token)) {
       return Promise.resolve(false);
     }
 
     const expectedRevision = ++revision;
+    pendingLogoutCleanup = false;
     token = null;
+    clearPendingRestore();
+    clearPendingIdentity();
+
+    let taskRef: Promise<boolean> | null = null;
+    const clearIfCurrent = () => {
+      if (pendingInvalidation === taskRef) {
+        pendingInvalidation = null;
+        pendingInvalidationRevision = null;
+      }
+    };
 
     const task = (async () => {
-      let deleted = false;
       try {
-        await options.storage.deleteToken();
-        deleted = true;
-      } catch {
-        // Never claim a full cleanup when SecureStore deletion failed.
-      }
+        let deleted = false;
+        try {
+          await options.storage.deleteToken();
+          deleted = true;
+        } catch {
+          // Never claim a full cleanup when SecureStore deletion failed.
+        }
 
-      if (expectedRevision === revision) {
-        publish(deleted ? UNAUTHENTICATED : failed('cleanup'));
-        return deleted;
-      }
+        clearIfCurrent();
+        if (expectedRevision === revision) {
+          publish(deleted ? UNAUTHENTICATED : failed('cleanup'));
+          return deleted;
+        }
 
-      // A newer login may have written its token while this delete was in
-      // flight; put it back so an old 401 cannot erase the new session.
-      if (token) void options.storage.saveToken(token).catch(() => {});
-      return false;
+        // A newer login may have written its token while this delete was in
+        // flight; put it back so an old 401 cannot erase the new session.
+        if (token) void options.storage.saveToken(token).catch(() => {});
+        return false;
+      } finally {
+        clearIfCurrent();
+      }
     })();
 
+    taskRef = task;
     pendingInvalidation = task;
-    void task.then(() => {
-      if (pendingInvalidation === task) pendingInvalidation = null;
-    });
+    pendingInvalidationRevision = expectedRevision;
     return task;
   }
 
@@ -175,65 +328,93 @@ export function createSessionController(options: {
     return invalidate(rejectedToken);
   }
 
+  /**
+   * restore() and token-only establish() each start a new revision, so their
+   * /auth/me work is intentionally never coalesced -- even for identical
+   * tokens -- because a cross-generation result cannot prove the newer session
+   * is still active. Overlap costs one redundant request, never a stale write.
+   */
   function restore(): Promise<void> {
-    if (pendingRestore) return pendingRestore;
+    if (pendingRestore && pendingRestoreRevision === revision) return pendingRestore;
 
     const expectedRevision = ++revision;
+    pendingLogoutCleanup = false;
+    clearPendingIdentity();
     publish(LOADING);
 
+    let taskRef: Promise<void> | null = null;
+    const clearIfCurrent = () => {
+      if (pendingRestore === taskRef) clearPendingRestore();
+    };
+
     const task = (async () => {
-      let stored: string | null;
       try {
-        stored = await options.storage.readToken();
-      } catch {
-        // A failed read is not evidence that the user has no session.
-        if (expectedRevision === revision) publish(failed('storage-read'));
-        return;
-      }
+        let stored: string | null;
+        try {
+          stored = await options.storage.readToken();
+        } catch {
+          clearIfCurrent();
+          // A failed read is not evidence that the user has no session.
+          if (expectedRevision === revision) publish(failed('storage-read'));
+          return;
+        }
 
-      if (expectedRevision !== revision) return;
-      if (!stored) {
-        token = null;
-        publish(UNAUTHENTICATED);
-        return;
-      }
+        if (expectedRevision !== revision) return;
+        if (!stored) {
+          clearIfCurrent();
+          token = null;
+          clearPendingIdentity();
+          publish(UNAUTHENTICATED);
+          return;
+        }
 
-      token = stored;
-      let result: SessionValidation;
-      try {
-        result = await options.validate(stored);
-      } catch {
-        result = { kind: 'server' };
-      }
+        token = stored;
+        let result: SessionValidation;
+        try {
+          result = await options.validate(stored);
+        } catch {
+          result = { kind: 'server' };
+        }
 
-      if (expectedRevision !== revision) return;
-      if (result.kind === 'authenticated') {
-        publish(authenticated(result.user));
-        return;
-      }
-      if (result.kind === 'network') {
-        publish(failed('network'));
-        return;
-      }
-      if (result.kind === 'server') {
-        publish(failed('server'));
-        return;
-      }
+        if (expectedRevision !== revision) return;
+        clearIfCurrent();
+        if (result.kind === 'authenticated') {
+          // Record local draft owner only after server-resolved identity. Best-effort; never blocks auth.
+          void recordLocalWorkoutDraftOwner(result.user.id);
+          publish(authenticated(result.user));
+          return;
+        }
+        if (result.kind === 'network') {
+          publish(failed('network'));
+          return;
+        }
+        if (result.kind === 'server') {
+          publish(failed('server'));
+          return;
+        }
 
-      // `{ user: null }` and 401 both mean the stored session is no longer valid.
-      await invalidate(stored);
+        // `{ user: null }` and 401 both mean the stored session is no longer valid.
+        await invalidate(stored);
+      } finally {
+        clearIfCurrent();
+      }
     })();
 
+    taskRef = task;
     pendingRestore = task;
-    void task.then(() => {
-      if (pendingRestore === task) pendingRestore = null;
-    });
+    pendingRestoreRevision = expectedRevision;
     return task;
   }
 
   async function retry(): Promise<boolean> {
     if (snapshot.status === 'error' && snapshot.errorReason === 'cleanup') {
       return invalidate();
+    }
+    // A token-only session already owns a valid token; re-validate in place
+    // instead of restore(), which re-reads storage and can block on failure.
+    if (snapshot.status === 'authenticated' && !snapshot.user && token) {
+      await bootstrapIdentity();
+      return true;
     }
     await restore();
     return true;
@@ -245,10 +426,13 @@ export function createSessionController(options: {
     currentToken,
     establish,
     logoutCompleted,
+    remoteRevoked,
+    localCleanupFailed,
     invalidate,
     invalidateToken,
     restore,
     retry,
+    bootstrapIdentity,
   };
 }
 
@@ -261,6 +445,29 @@ export const session = createSessionController({
 export async function establishPersistedSession(token: string, user?: SessionUser): Promise<void> {
   await SecureStore.setItemAsync(AUTH_TOKEN_KEY, token);
   session.establish(token, user);
+}
+
+export type SessionGateView =
+  | { kind: 'loading' }
+  | { kind: 'blocking-error'; reason: SessionErrorReason }
+  | { kind: 'app'; identityRetryReason: 'network' | 'server' | null };
+
+/** Keep authenticated navigation accessible while identity bootstrap is pending or transiently failing. */
+export function resolveSessionGateView(state: SessionSnapshot): SessionGateView {
+  if (state.status === 'loading') {
+    return { kind: 'loading' };
+  }
+  if (state.status === 'error') {
+    return { kind: 'blocking-error', reason: state.errorReason ?? 'server' };
+  }
+  if (
+    state.status === 'authenticated'
+    && !state.user
+    && (state.errorReason === 'network' || state.errorReason === 'server')
+  ) {
+    return { kind: 'app', identityRetryReason: state.errorReason };
+  }
+  return { kind: 'app', identityRetryReason: null };
 }
 
 export function useSessionSnapshot(): SessionSnapshot {

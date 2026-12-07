@@ -3,7 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import { BlurView } from 'expo-blur';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, radii, spacing } from '../../theme/tokens';
+import { brand, radii, spacing } from '../../theme/tokens';
 
 /** Expert-level minimal shape of the tab bar props supplied by expo-router v58's bottom tags. */
 type TabBarProps = {
@@ -114,11 +114,11 @@ export function FloatingTabBar({ state, descriptors, navigateToTab }: TabBarProp
                       onPress={onPress}
                       style={({ pressed }) => [styles.tab, pressed && styles.tabPressed]}
                     >
-                      {options.tabBarIcon?.({ color: isFocused ? colors.brand400 : colors.textFaint, size: 22, focused: isFocused })}
+                      {options.tabBarIcon?.({ color: isFocused ? brand.cream100 : brand.cream400, size: 20, focused: isFocused })}
                       <Text
                         numberOfLines={1}
                         adjustsFontSizeToFit
-                        style={[styles.label, { color: isFocused ? colors.brand400 : colors.textFaint }]}
+                        style={[styles.label, { color: isFocused ? brand.cream100 : brand.cream400 }]}
                       >
                         {options.title ?? route.name}
                       </Text>
@@ -146,21 +146,21 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     borderRadius: radii.pill,
     shadowColor: '#000',
-    shadowOpacity: 0.55,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 14,
+    shadowOpacity: 0.24,
+    shadowRadius: 16,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 8,
   },
   pillClip: {
     alignSelf: 'stretch',
     borderRadius: radii.pill,
     overflow: 'hidden',
     borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.12)',
-    backgroundColor: 'rgba(9, 8, 7, 0.72)',
+    borderColor: brand.hairline,
+    backgroundColor: 'rgba(42, 8, 18, 0.84)',
   },
   blur: {
-    backgroundColor: 'rgba(9, 8, 7, 0.35)',
+    backgroundColor: 'rgba(42, 8, 18, 0.4)',
   },
   pillInner: {
     paddingHorizontal: spacing.sm,
@@ -177,13 +177,9 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     borderRadius: radii.pill,
-    backgroundColor: 'rgba(249, 115, 22, 0.14)',
+    backgroundColor: brand.wine700,
     borderWidth: 1,
-    borderColor: 'rgba(249, 115, 22, 0.28)',
-    shadowColor: colors.brand500,
-    shadowOpacity: 0.25,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 0 },
+    borderColor: brand.hairlineStrong,
   },
   tab: {
     flex: 1,

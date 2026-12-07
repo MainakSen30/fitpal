@@ -1,0 +1,2 @@
+ALTER TABLE "workout_sets" ADD COLUMN "client_op_id" uuid;--> statement-breakpoint
+CREATE UNIQUE INDEX "workout_sets_client_op_id_unique" ON "workout_sets" USING btree ("client_op_id") WHERE client_op_id is not null;

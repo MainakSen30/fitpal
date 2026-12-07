@@ -127,6 +127,7 @@ workouts.post("/:id/sets", zValidator("json", z.object({
   reps: z.number().int().optional(),
   weightKg: z.number().optional(),
   completed: z.boolean().optional(),
+  clientOpId: z.string().uuid().optional(),
 })), async (c) => {
   const userId = c.get("userId") as string;
   const id = c.req.param("id");

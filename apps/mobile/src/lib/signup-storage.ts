@@ -35,7 +35,7 @@ export type SignupStorage = {
   savePending: (pending: PendingSignup) => Promise<void>;
   clearPending: () => Promise<void>;
   loadSessionToken: () => Promise<string | null>;
-  saveSessionToken: (token: string) => Promise<void>;
+  saveSessionToken: (token: string, user?: unknown) => Promise<void>;
 };
 
 function isFiniteNumber(value: unknown): value is number {
