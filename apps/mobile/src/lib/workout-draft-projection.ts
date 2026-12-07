@@ -4,13 +4,15 @@ import type {
   WorkoutDraftOperation,
   WorkoutDraftStorageController,
 } from './workout-draft-storage';
-import type { WorkoutDetail } from './workout';
+import type { Workout, WorkoutDetail } from './workout';
 
 /** Query keys carry the user id so a projection is never shared across accounts. */
 export const workoutDraftProjectionKeys = {
   all: (userId: string) => ['workout-draft-projection', userId] as const,
   detail: (userId: string, workoutId: string) =>
     [...workoutDraftProjectionKeys.all(userId), workoutId] as const,
+  /** One draft per user, so this lookup needs no server-provided workout id. */
+  draft: (userId: string) => [...workoutDraftProjectionKeys.all(userId), 'draft'] as const,
 };
 
 export type WorkoutDraftProjection = {
@@ -30,7 +32,8 @@ export type WorkoutDraftProjection = {
  */
 export async function loadWorkoutDraftForProjection(options: {
   userId: string;
-  workoutId: string;
+  /** When provided, the persisted snapshot must belong to this workout. */
+  workoutId?: string;
   storage: WorkoutDraftStorageController;
   ownerStore?: WorkoutDraftOwnerStorageLike;
 }): Promise<WorkoutDraftDocument | null> {
@@ -39,8 +42,31 @@ export async function loadWorkoutDraftForProjection(options: {
   const read = await options.storage.read(options.userId);
   if (read.kind !== 'ok') return null;
   const snapshot = read.document.workoutSnapshot;
-  if (snapshot && snapshot.workout.id !== options.workoutId) return null;
+  if (options.workoutId && snapshot && snapshot.workout.id !== options.workoutId) return null;
   return read.document;
+}
+
+/**
+ * Workout that a persisted draft may anchor the screen with when the server
+ * list is unavailable. Completed snapshots are only recovered while they still
+ * carry unresolved operations, so finalized drafts do not resurrect a session.
+ */
+export function recoverableDraftWorkout(draft: WorkoutDraftDocument | null): Workout | null {
+  const snapshot = draft?.workoutSnapshot;
+  if (!snapshot) return null;
+  if (snapshot.workout.status === 'in_progress') return snapshot.workout;
+  return (draft?.pendingOperations.length ?? 0) > 0 ? snapshot.workout : null;
+}
+
+/** Scopes a persisted draft to the workout currently displayed. */
+export function draftForWorkout(
+  draft: WorkoutDraftDocument | null,
+  workoutId: string | null,
+): WorkoutDraftDocument | null {
+  if (!draft || !workoutId) return null;
+  const snapshotId = draft.workoutSnapshot?.workout.id;
+  if (snapshotId) return snapshotId === workoutId ? draft : null;
+  return draft.pendingOperations.some((op) => op.workoutId === workoutId) ? draft : null;
 }
 
 /**

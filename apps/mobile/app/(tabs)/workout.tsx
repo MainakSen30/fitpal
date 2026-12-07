@@ -47,9 +47,11 @@ import {
 } from '../../src/lib/workout-draft-storage';
 import {
   describeRejectedOperations,
+  draftForWorkout,
   isServerConfirmedOutcome,
   loadWorkoutDraftForProjection,
   projectWorkoutDetail,
+  recoverableDraftWorkout,
   workoutDraftProjectionKeys,
 } from '../../src/lib/workout-draft-projection';
 import { useConnectivity } from '../../src/lib/connectivity';
@@ -84,42 +86,50 @@ export default function WorkoutScreen() {
   });
 
   const workouts = workoutsQuery.data ?? [];
-  const activeWorkout = useMemo(() => selectActiveWorkout(workouts), [workouts]);
+  const serverActiveWorkout = useMemo(() => selectActiveWorkout(workouts), [workouts]);
+
+  // One draft per user: discover it from the authenticated user scope rather
+  // than the server list, so an offline restart can still recover the session.
+  const draftQuery = useQuery({
+    queryKey: workoutDraftProjectionKeys.draft(userId),
+    queryFn: () =>
+      loadWorkoutDraftForProjection({
+        userId,
+        storage: draftStorage,
+      }),
+    enabled,
+    staleTime: 0,
+  });
+  const persistedDraft = draftQuery.data ?? null;
+  const activeWorkout = serverActiveWorkout ?? recoverableDraftWorkout(persistedDraft);
+  const activeDraft = useMemo(
+    () => draftForWorkout(persistedDraft, activeWorkout?.id ?? null),
+    [persistedDraft, activeWorkout],
+  );
+
   const detailQuery = useQuery({
     queryKey: workoutKeys.detail(userId, activeWorkout?.id ?? 'none'),
-    queryFn: () => fetchWorkout(activeWorkout?.id as string),
+    queryFn: () => {
+      if (!activeWorkout) throw new Error('Workout not loaded');
+      return fetchWorkout(activeWorkout.id);
+    },
     enabled: enabled && Boolean(activeWorkout),
     staleTime: 15_000,
   });
   const detail = detailQuery.data;
 
-  const draftQuery = useQuery({
-    queryKey: workoutDraftProjectionKeys.detail(userId, activeWorkout?.id ?? 'none'),
-    queryFn: () => {
-      if (!activeWorkout) throw new Error('Workout not loaded');
-      return loadWorkoutDraftForProjection({
-        userId,
-        workoutId: activeWorkout.id,
-        storage: draftStorage,
-      });
-    },
-    enabled: enabled && Boolean(activeWorkout),
-    staleTime: 0,
-  });
   const projection = useMemo(
-    () => projectWorkoutDetail(detail ?? null, draftQuery.data ?? null),
-    [detail, draftQuery.data],
+    () => projectWorkoutDetail(detail ?? null, activeDraft),
+    [detail, activeDraft],
   );
   const displayedDetail = projection?.detail ?? null;
   const rejectedOperations = projection?.rejectedOperations ?? [];
-  const projectionPending = enabled && Boolean(activeWorkout) && draftQuery.isPending;
+  const projectionPending = enabled && draftQuery.isPending;
 
   const refresh = useCallback(async () => {
-    await workoutsQuery.refetch();
-    if (activeWorkout) {
-      await Promise.all([detailQuery.refetch(), draftQuery.refetch()]);
-    }
-  }, [workoutsQuery.refetch, detailQuery.refetch, draftQuery.refetch, activeWorkout]);
+    await Promise.all([workoutsQuery.refetch(), draftQuery.refetch()]);
+    if (activeWorkout) await detailQuery.refetch();
+  }, [workoutsQuery.refetch, draftQuery.refetch, detailQuery.refetch, activeWorkout]);
 
   const setMutation = useMutation({
     mutationFn: async (variables: {
@@ -297,12 +307,12 @@ export default function WorkoutScreen() {
           <Text style={styles.notice}>Could not refresh. Showing the last loaded session.</Text>
         ) : null}
 
-        {workoutsQuery.isPending ? (
+        {(workoutsQuery.isPending || projectionPending) && !activeWorkout ? (
           <View style={styles.stack}>
             <DashboardSkeleton height={92} />
             <DashboardSkeleton height={180} />
           </View>
-        ) : workoutsFailed ? (
+        ) : workoutsFailed && !activeWorkout ? (
           <DashboardCard>
             <DashboardErrorState
               message={dashboardErrorMessage(workoutsQuery.error)}

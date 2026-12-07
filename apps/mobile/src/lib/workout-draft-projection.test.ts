@@ -11,9 +11,11 @@ import {
 } from './workout-draft-storage';
 import {
   describeRejectedOperations,
+  draftForWorkout,
   isServerConfirmedOutcome,
   loadWorkoutDraftForProjection,
   projectWorkoutDetail,
+  recoverableDraftWorkout,
   workoutDraftProjectionKeys,
 } from './workout-draft-projection';
 import type { Workout, WorkoutDetail, WorkoutExercise } from './workout';
@@ -415,6 +417,102 @@ describe('projectWorkoutDetail', () => {
 
   it('returns null when there is neither server data nor a draft', () => {
     expect(projectWorkoutDetail(null, null)).toBeNull();
+  });
+});
+
+describe('offline draft recovery', () => {
+  it('recovers an already-started workout after restart without server detail', async () => {
+    const raw = createInMemoryWorkoutDraftStorage();
+    const beforeRestart = createWorkoutDraftStorage({ asyncStorage: raw });
+    const add = pendingAdd();
+    const provisional = createProvisionalSetId(add.clientOpId);
+    const rejected = {
+      ...pendingUpdate(),
+      clientOpId: 'aaaaaaaa-aaaa-4aaa-8aaa-000000000003',
+      state: 'server_rejected' as const,
+    };
+    const doc = draftDocument({
+      workoutSnapshot: {
+        workout: workout(),
+        exercises: [
+          exercise({
+            sets: [
+              { ...exercise().sets[0], completed: true },
+              {
+                id: provisional,
+                workoutExerciseId: EXERCISE_ID,
+                setNumber: 2,
+                reps: 8,
+                weightKg: '100',
+                completed: false,
+              },
+            ],
+          }),
+        ],
+      },
+      pendingOperations: [pendingUpdate(), add, rejected],
+    });
+    expect((await beforeRestart.write(doc)).kind).toBe('ok');
+
+    // Simulated full restart: fresh storage controller, no server response.
+    const afterRestart = createWorkoutDraftStorage({ asyncStorage: raw });
+    const loaded = await loadWorkoutDraftForProjection({
+      userId: USER,
+      storage: afterRestart,
+      ownerStore: ownerStoreFor(USER),
+    });
+    expect(loaded).not.toBeNull();
+
+    const recoveredWorkout = recoverableDraftWorkout(loaded);
+    expect(recoveredWorkout?.id).toBe(WORKOUT_ID);
+    const scoped = draftForWorkout(loaded, recoveredWorkout?.id ?? null);
+    const projection = projectWorkoutDetail(null, scoped);
+
+    expect(projection?.source).toBe('local');
+    expect(projection?.detail.workout.id).toBe(WORKOUT_ID);
+    const sets = projection?.detail.exercises[0].sets ?? [];
+    expect(sets.find((s) => s.id === SERVER_SET_ID)?.completed).toBe(true);
+    expect(sets.some((s) => String(s.id).startsWith('local_set:'))).toBe(true);
+    expect(projection?.rejectedOperations).toHaveLength(1);
+  });
+
+  it('does not recover a completed draft once its operations are finalized', () => {
+    expect(
+      recoverableDraftWorkout(
+        draftDocument({
+          workoutSnapshot: { workout: workout({ status: 'completed' }), exercises: [exercise()] },
+          pendingOperations: [],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it('recovers a completed snapshot only while unresolved operations remain', () => {
+    const recovered = recoverableDraftWorkout(
+      draftDocument({
+        workoutSnapshot: { workout: workout({ status: 'completed' }), exercises: [exercise()] },
+        pendingOperations: [pendingUpdate()],
+      }),
+    );
+    expect(recovered?.id).toBe(WORKOUT_ID);
+  });
+
+  it('has no recoverable workout without a snapshot', () => {
+    expect(recoverableDraftWorkout(draftDocument({ workoutSnapshot: null }))).toBeNull();
+    expect(recoverableDraftWorkout(null)).toBeNull();
+  });
+
+  it('scopes the draft to the displayed workout', () => {
+    const doc = draftDocument({ pendingOperations: [pendingUpdate()] });
+    expect(draftForWorkout(doc, WORKOUT_ID)).toBe(doc);
+    expect(draftForWorkout(doc, OTHER_WORKOUT_ID)).toBeNull();
+    expect(draftForWorkout(doc, null)).toBeNull();
+  });
+
+  it('scopes an operation-only draft by its operation workout id', () => {
+    const doc = draftDocument({ workoutSnapshot: null, pendingOperations: [pendingUpdate()] });
+    expect(draftForWorkout(doc, WORKOUT_ID)).toBe(doc);
+    expect(draftForWorkout(doc, OTHER_WORKOUT_ID)).toBeNull();
   });
 });
 
