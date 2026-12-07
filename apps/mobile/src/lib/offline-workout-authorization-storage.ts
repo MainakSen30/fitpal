@@ -1,0 +1,332 @@
+import {
+  OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+  evaluateOfflineWorkoutAuthorization,
+  parseOfflineWorkoutAuthorizationRecord,
+  validateOfflineWorkoutAuthorizationTime,
+  type OfflineWorkoutAuthorizationCapability,
+  type OfflineWorkoutAuthorizationDenialReason,
+  type OfflineWorkoutAuthorizationRecord,
+} from './offline-workout-authorization';
+import {
+  parseLocalWorkoutDraftOwner,
+  WORKOUT_DRAFT_OWNER_KEY,
+  type WorkoutDraftOwnerStorageLike,
+} from './workout-draft-owner';
+import type { WorkoutDraftStorageController } from './workout-draft-storage';
+
+export type OfflineWorkoutAuthSecureStoreLike = {
+  getItemAsync: (
+    key: string,
+    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+  ) => Promise<string | null>;
+  setItemAsync: (
+    key: string,
+    value: string,
+    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+  ) => Promise<void>;
+  deleteItemAsync: (
+    key: string,
+    options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+  ) => Promise<void>;
+};
+
+export const OFFLINE_WORKOUT_AUTH_PROMPT = 'Unlock your saved workout';
+
+const PROTECTED_READ_OPTIONS = {
+  requireAuthentication: true,
+  authenticationPrompt: OFFLINE_WORKOUT_AUTH_PROMPT,
+} as const;
+
+export type OfflineWorkoutAuthErrorCategory =
+  | 'missing-record'
+  | 'auth-cancelled-or-rejected'
+  | 'biometric-unavailable'
+  | 'protected-key-invalidated'
+  | 'secure-store-failure'
+  | 'malformed-record'
+  | 'expired-record'
+  | 'clock-rollback'
+  | 'owner-missing'
+  | 'owner-storage-error'
+  | 'draft-missing'
+  | 'draft-corrupt'
+  | 'draft-storage-error'
+  | 'identity-mismatch'
+  | 'workout-mismatch'
+  | 'completed-finalized'
+  | 'ambiguous-draft-workout'
+  | 'invalid-draft'
+  | 'invalid-clock';
+
+export type OfflineWorkoutAuthResult =
+  | {
+      ok: true;
+      capability: OfflineWorkoutAuthorizationCapability;
+      record: OfflineWorkoutAuthorizationRecord;
+      workoutId: string;
+      readOnly: boolean;
+    }
+  | { ok: false; reason: OfflineWorkoutAuthErrorCategory; cause?: unknown };
+
+export type OfflineWorkoutAuthWriteResult =
+  | { ok: true }
+  | { ok: false; reason: 'auth-cancelled-or-rejected' | 'biometric-unavailable' | 'secure-store-failure'; cause?: unknown };
+
+export type OfflineWorkoutAuthDeleteResult = OfflineWorkoutAuthWriteResult;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function classifySecureStoreError(error: unknown): Extract<OfflineWorkoutAuthErrorCategory,
+  'auth-cancelled-or-rejected' | 'biometric-unavailable' | 'protected-key-invalidated' | 'secure-store-failure'> {
+  const message = isRecord(error) && typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  // Best-effort classification from platform-native messages. Unknown messages fall back to
+  // secure-store-failure so we never misreport an auth outcome as corruption.
+  if (
+    message.includes('cancel') ||
+    message.includes('user denied') ||
+    message.includes('user fallback') ||
+    message.includes('not recognized') ||
+    message.includes('authentication failed') ||
+    message.includes('too many attempts') ||
+    message.includes('lockout') ||
+    message.includes('passcode not set') // some platforms report this as auth failure
+  ) {
+    return 'auth-cancelled-or-rejected';
+  }
+  if (
+    message.includes('not available') ||
+    message.includes('no biometrics') ||
+    message.includes('not enrolled') ||
+    message.includes('biometry is not available') ||
+    message.includes('unsupported')
+  ) {
+    return 'biometric-unavailable';
+  }
+  if (message.includes('invalidated') || message.includes('key permanently invalidated')) {
+    return 'protected-key-invalidated';
+  }
+  return 'secure-store-failure';
+}
+
+function mapDenial(reason: OfflineWorkoutAuthorizationDenialReason): OfflineWorkoutAuthErrorCategory {
+  switch (reason) {
+    case 'missing-record':
+      return 'missing-record';
+    case 'corrupted-record':
+    case 'unsupported-schema':
+    case 'invalid-record-shape':
+    case 'invalid-timestamp':
+    case 'invalid-identifier':
+      return 'malformed-record';
+    case 'expired':
+      return 'expired-record';
+    case 'clock-rollback':
+      return 'clock-rollback';
+    case 'invalid-clock':
+      return 'invalid-clock';
+    case 'missing-owner':
+      return 'owner-missing';
+    case 'owner-mismatch':
+    case 'draft-owner-mismatch':
+      return 'identity-mismatch';
+    case 'missing-draft':
+    case 'missing-snapshot':
+      return 'draft-missing';
+    case 'invalid-draft':
+      return 'invalid-draft';
+    case 'completed-finalized':
+      return 'completed-finalized';
+    case 'ambiguous-draft-workout':
+      return 'ambiguous-draft-workout';
+    case 'workout-mismatch':
+      return 'workout-mismatch';
+    case 'opt-in-required':
+    case 'not-server-authenticated':
+    case 'biometrics-unavailable':
+      return 'secure-store-failure';
+  }
+}
+
+// Module-private runtime registry. This is the only place capabilities are minted.
+// In-process identity boundary only (not cryptographic). Code in the same JS runtime
+// must not be given a public issuer; this module exports validate/invalidate only.
+const issuedCapabilities = new WeakSet<object>();
+let authorizationGeneration = 0;
+let unlockSequence = 0;
+
+function issueCapability(
+  record: OfflineWorkoutAuthorizationRecord,
+  readOnly: boolean,
+): OfflineWorkoutAuthorizationCapability {
+  authorizationGeneration += 1;
+  const capability = Object.freeze({
+    userId: record.userId,
+    workoutId: record.workoutId,
+    issuedAt: record.issuedAt,
+    expiresAt: record.expiresAt,
+    generation: authorizationGeneration,
+    readOnly,
+  });
+  issuedCapabilities.add(capability);
+  return capability;
+}
+
+/** Runtime trust + generation + time + binding validation. No minting. */
+export function isValidOfflineWorkoutAuthorizationCapability(
+  value: unknown,
+  input: { now: number; userId: string; workoutId: string },
+): value is OfflineWorkoutAuthorizationCapability {
+  if (typeof value !== 'object' || value === null || !issuedCapabilities.has(value)) return false;
+  const cap = value as OfflineWorkoutAuthorizationCapability;
+  if (cap.generation !== authorizationGeneration) return false;
+  if (typeof input.now !== 'number' || !Number.isSafeInteger(input.now) || input.now <= 0) return false;
+  if (input.now < cap.issuedAt) return false;
+  if (input.now >= cap.expiresAt) return false;
+  if (cap.userId !== input.userId) return false;
+  if (cap.workoutId !== input.workoutId) return false;
+  return true;
+}
+
+/** Invalidates every issued capability (background/logout/account switch/replace/disable). */
+export function invalidateOfflineWorkoutAuthorization(): { status: 'invalidated'; generation: number } {
+  authorizationGeneration += 1;
+  unlockSequence += 1;
+  return { status: 'invalidated', generation: authorizationGeneration };
+}
+
+export type UnlockOfflineWorkoutAuthorizationDeps = {
+  secureStore: OfflineWorkoutAuthSecureStoreLike;
+  ownerStore: WorkoutDraftOwnerStorageLike;
+  draftStorage: Pick<WorkoutDraftStorageController, 'read'>;
+  now: () => number;
+  prompt?: string;
+};
+
+/**
+ * The ONLY trusted unlock path. Reads the protected record itself, then reads
+ * owner and draft through trusted storage readers. Caller-supplied owner/draft
+ * are intentionally not accepted.
+ */
+export async function unlockOfflineWorkoutAuthorization(
+  deps: UnlockOfflineWorkoutAuthorizationDeps,
+): Promise<OfflineWorkoutAuthResult> {
+  const seq = ++unlockSequence;
+  const isStale = () => seq !== unlockSequence;
+
+  // 1. Protected SecureStore read is the provenance boundary.
+  let raw: string | null;
+  try {
+    raw = await deps.secureStore.getItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, {
+      requireAuthentication: true,
+      authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
+    });
+  } catch (error) {
+    if (isStale()) return { ok: false, reason: 'secure-store-failure', cause: error };
+    return { ok: false, reason: classifySecureStoreError(error), cause: error };
+  }
+  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (raw === null) return { ok: false, reason: 'missing-record' };
+
+  // 2. Parse record. Its userId/workoutId remain untrusted lookup hints until binding passes.
+  const parsed = parseOfflineWorkoutAuthorizationRecord(raw);
+  if (!parsed.ok) return { ok: false, reason: mapDenial(parsed.reason) };
+
+  // 3. Read owner record via trusted existing parser/store. Do not use the convenience
+  // wrapper that collapses storage errors into null.
+  let ownerRaw: string | null;
+  try {
+    ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+  } catch (error) {
+    if (isStale()) return { ok: false, reason: 'owner-storage-error', cause: error };
+    return { ok: false, reason: 'owner-storage-error', cause: error };
+  }
+  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  const owner = parseLocalWorkoutDraftOwner(ownerRaw);
+  if (!owner) return { ok: false, reason: 'owner-missing' };
+
+  // 4. Read draft through trusted storage API using record.userId only as lookup hint.
+  // The draft storage validates schema and enforces document.userId === expectedUserId.
+  let draftRead: Awaited<ReturnType<UnlockOfflineWorkoutAuthorizationDeps['draftStorage']['read']>>;
+  try {
+    draftRead = await deps.draftStorage.read(parsed.record.userId);
+  } catch (error) {
+    if (isStale()) return { ok: false, reason: 'draft-storage-error', cause: error };
+    return { ok: false, reason: 'draft-storage-error', cause: error };
+  }
+  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (draftRead.kind === 'missing') return { ok: false, reason: 'draft-missing' };
+  if (draftRead.kind === 'storage-error') return { ok: false, reason: 'draft-storage-error', cause: draftRead.error };
+  if (draftRead.kind === 'invalid') {
+    if (draftRead.reason === 'user-mismatch') return { ok: false, reason: 'identity-mismatch' };
+    if (draftRead.reason === 'corrupted') return { ok: false, reason: 'draft-corrupt' };
+    return { ok: false, reason: 'invalid-draft' };
+  }
+
+  // 5. Pure evaluation: time, triple identity, workout binding, recovery policy.
+  const decision = evaluateOfflineWorkoutAuthorization({
+    rawRecord: raw,
+    ownerUserId: owner.userId,
+    draft: draftRead.document,
+    now: deps.now(),
+  });
+  if (isStale()) return { ok: false, reason: 'secure-store-failure' };
+  if (decision.status === 'expired') return { ok: false, reason: 'expired-record' };
+  if (decision.status === 'denied') return { ok: false, reason: mapDenial(decision.reason) };
+  if (decision.status !== 'validated') return { ok: false, reason: 'secure-store-failure' };
+
+  // 6. Issue capability only after the protected read and all validation succeeded.
+  const capability = issueCapability(decision.record, decision.readOnly);
+  return {
+    ok: true,
+    capability,
+    record: decision.record,
+    workoutId: decision.workoutId,
+    readOnly: decision.readOnly,
+  };
+}
+
+/** Protected write primitive for future provisioning (2B.4.3). Not a workflow. */
+export async function writeOfflineWorkoutAuthorizationRecord(
+  deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
+  record: OfflineWorkoutAuthorizationRecord,
+): Promise<OfflineWorkoutAuthWriteResult> {
+  const parsed = parseOfflineWorkoutAuthorizationRecord(JSON.stringify(record));
+  if (!parsed.ok) return { ok: false, reason: 'secure-store-failure' };
+  try {
+    await deps.secureStore.setItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(parsed.record), {
+      requireAuthentication: true,
+      authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
+    });
+    return { ok: true };
+  } catch (error) {
+    const c = classifySecureStoreError(error);
+    return { ok: false, reason: c === 'protected-key-invalidated' ? 'secure-store-failure' : c, cause: error };
+  }
+}
+
+/** Protected delete primitive for future lifecycle/logout (2B.4.3/2B.4.7). Not wired. */
+export async function deleteOfflineWorkoutAuthorizationRecord(
+  deps: { secureStore: OfflineWorkoutAuthSecureStoreLike; prompt?: string },
+): Promise<OfflineWorkoutAuthDeleteResult> {
+  try {
+    await deps.secureStore.deleteItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, {
+      requireAuthentication: true,
+      authenticationPrompt: deps.prompt ?? OFFLINE_WORKOUT_AUTH_PROMPT,
+    });
+    return { ok: true };
+  } catch (error) {
+    const c = classifySecureStoreError(error);
+    return { ok: false, reason: c === 'protected-key-invalidated' ? 'secure-store-failure' : c, cause: error };
+  }
+}
+
+/**
+ * Test-only reset for module-private registry state. Not exported from index barrels.
+ * Keeps tests isolated without adding a public production reset API.
+ */
+export function _resetOfflineWorkoutAuthorizationAdapterForTests(): void {
+  authorizationGeneration = 0;
+  unlockSequence = 0;
+}

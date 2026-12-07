@@ -330,7 +330,7 @@ On `error(network)` cold start only:
 4. Strict-parse the record; reject unknown keys, bad schema, non-finite/implausible timestamps. `[P]`
 5. Require `record.userId === owner.userId === draft.userId`. `[P]`
 6. Require `record.workoutId === draft.workoutSnapshot.workout.id` (or a pending-op workout id when there is no snapshot). `[P]`
-7. Require `Date.now() <= record.expiresAt` and `Date.now() >= record.issuedAt`. `[P]`
+7. Require `Date.now() >= record.issuedAt` and `Date.now() < record.expiresAt` (expiry is exclusive: `now >= expiresAt` is expired). `[P]`
 8. Issue the in-memory capability only after all checks pass. `[P]`
 
 ### 6.5 Do not use a separate `LocalAuthentication` result
