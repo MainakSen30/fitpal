@@ -1,6 +1,11 @@
 /// <reference types="bun-types" />
 import { describe, expect, it, mock } from 'bun:test';
-import { createInMemoryWorkoutDraftStorage, createWorkoutDraftStorage, createProvisionalSetId } from './workout-draft-storage';
+import {
+  createInMemoryWorkoutDraftStorage,
+  createWorkoutDraftStorage,
+  createProvisionalSetId,
+  type WorkoutDraftOperation,
+} from './workout-draft-storage';
 import { createWorkoutMutationCoordinator, type WorkoutServerApi } from './workout-mutation-coordinator';
 import type { Workout, WorkoutExercise } from './workout';
 
@@ -55,6 +60,14 @@ function makeApi(overrides: Partial<WorkoutServerApi> = {}): WorkoutServerApi & 
     }),
   };
   return Object.assign(base, overrides);
+}
+
+function ownerStoreFor(userId: string) {
+  return {
+    getItemAsync: async () => JSON.stringify({ userId }),
+    setItemAsync: async () => {},
+    deleteItemAsync: async () => {},
+  };
 }
 
 function makeDeps(overrides: Partial<Parameters<typeof createWorkoutMutationCoordinator>[0]> = {}) {
@@ -359,8 +372,12 @@ describe('workout mutation coordinator', () => {
       if (op.type === 'add-set') {
         expect(op.state).toBe('confirmed_unfinalized');
         expect(op.clientOpId).toMatch(/^aaaaaaaa-aaaa-4aaa-8aaa-/);
+        expect(op.serverSetId).toBeUndefined();
         const provisional = `local_set:${op.clientOpId}`;
-        expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === provisional)).toBe(true);
+        const sets = read.document.workoutSnapshot?.exercises[0].sets ?? [];
+        expect(sets.filter((s) => String(s.id).startsWith('local_set:'))).toEqual([
+          expect.objectContaining({ id: provisional }),
+        ]);
       }
     }
   });
@@ -375,7 +392,12 @@ describe('workout mutation coordinator', () => {
     expect(res.kind).toBe('persisted-pending');
     const read = await storage.read('user-1');
     if (read.kind === 'ok') {
-      expect(read.document.pendingOperations[0].state).toBe('confirmed_unfinalized');
+      const op = read.document.pendingOperations[0];
+      expect(op.state).toBe('confirmed_unfinalized');
+      if (op.type === 'add-set') {
+        expect(op.serverSetId).toBeUndefined();
+        expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === `local_set:${op.clientOpId}`)).toBe(true);
+      }
     }
   });
 
@@ -388,7 +410,15 @@ describe('workout mutation coordinator', () => {
     const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
     expect(res.kind).toBe('persisted-pending');
     const read = await storage.read('user-1');
-    if (read.kind === 'ok') expect(read.document.pendingOperations[0].state).toBe('confirmed_unfinalized');
+    if (read.kind === 'ok') {
+      const op = read.document.pendingOperations[0];
+      expect(op.state).toBe('confirmed_unfinalized');
+      if (op.type === 'add-set') {
+        // An id that belongs to another exercise is not trusted for reconciliation.
+        expect(op.serverSetId).toBeUndefined();
+        expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === `local_set:${op.clientOpId}`)).toBe(true);
+      }
+    }
   });
 
   it('add-set confirmation storage failure does not lose operation', async () => {
@@ -425,7 +455,7 @@ describe('workout mutation coordinator', () => {
   it('definitive rejection marks op server_rejected and blocks later direct API execution', async () => {
     const { deps, storage } = makeDeps({
       getConnectivity: () => 'online',
-      api: makeApi({ updateWorkoutSet: mock(async () => { throw { response: { status: 400 } }; }) as any }),
+      api: makeApi({ updateWorkoutSet: mock(async () => { throw { response: { status: 400 } }; }) }),
     });
     const c = createWorkoutMutationCoordinator(deps);
     const first = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
@@ -458,5 +488,323 @@ describe('workout mutation coordinator', () => {
     const second = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
     expect(second.kind).toBe('persisted-pending');
     expect((deps.api.completeWorkout as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+  });
+
+  it('add-set confirmation with a valid UUID persists the identity transition exactly once', async () => {
+    const { deps, storage } = makeDeps({ getConnectivity: () => 'online' });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, reps: 8, snapshot: snapshot() });
+    expect(res.kind).toBe('server-confirmed');
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    expect(read.document.pendingOperations).toHaveLength(0);
+    const sets = read.document.workoutSnapshot?.exercises[0].sets ?? [];
+    expect(sets.filter((s) => s.id === '55555555-5555-4555-8555-555555555555')).toHaveLength(1);
+    expect(sets.some((s) => String(s.id).startsWith('local_set:'))).toBe(false);
+  });
+
+  it('add-set confirmation read failure keeps the original operation and provisional set', async () => {
+    const base = createWorkoutDraftStorage({ asyncStorage: createInMemoryWorkoutDraftStorage() });
+    let reads = 0;
+    const storage = {
+      ...base,
+      read: async (userId: string) => {
+        reads += 1;
+        // 1 = initial mutate read, 2 = confirmation read.
+        if (reads === 2) {
+          return { kind: 'storage-error' as const, operation: 'read' as const, error: new Error('read failed') };
+        }
+        return base.read(userId);
+      },
+    };
+    const { deps } = makeDeps({
+      storage,
+      getConnectivity: () => 'online',
+      api: makeApi({
+        addWorkoutSet: mock(async () => ({ id: '55555555-5555-4555-8555-555555555555' })) as unknown as WorkoutServerApi['addWorkoutSet'],
+      }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await base.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    expect(read.document.pendingOperations).toHaveLength(1);
+    const op = read.document.pendingOperations[0];
+    expect(op.type).toBe('add-set');
+    if (op.type === 'add-set') {
+      expect(op.state).toBeUndefined();
+      expect(op.serverSetId).toBeUndefined();
+      expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === createProvisionalSetId(op.clientOpId))).toBe(true);
+    }
+  });
+
+  it('add-set confirmation persistence failure keeps identity info and later writes recover', async () => {
+    const base = createInMemoryWorkoutDraftStorage();
+    let writes = 0;
+    const storage = createWorkoutDraftStorage({
+      asyncStorage: {
+        ...base,
+        setItem: async (k: string, v: string) => {
+          writes += 1;
+          // 1 = initial op persist, 2 = confirmation persist (fails once).
+          if (writes === 2) throw new Error('disk full');
+          return base.setItem(k, v);
+        },
+      },
+    });
+    const { deps } = makeDeps({
+      storage,
+      getConnectivity: () => 'online',
+      api: makeApi({
+        addWorkoutSet: mock(async () => ({ id: '55555555-5555-4555-8555-555555555555' })) as unknown as WorkoutServerApi['addWorkoutSet'],
+      }),
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    const op = read.document.pendingOperations[0];
+    expect(op.type).toBe('add-set');
+    if (op.type === 'add-set') {
+      expect(op.state).toBe('confirmed_unfinalized');
+      expect(op.serverSetId).toBe('55555555-5555-4555-8555-555555555555');
+      expect(read.document.workoutSnapshot?.exercises[0].sets.some((s) => s.id === createProvisionalSetId(op.clientOpId))).toBe(true);
+    }
+    // The failed write consumed a revision; a later mutation must still persist.
+    const next = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+    expect(next.kind).toBe('persisted-pending');
+    const read2 = await storage.read('user-1');
+    if (read2.kind !== 'ok') throw new Error('expected doc');
+    expect(read2.document.pendingOperations).toHaveLength(2);
+  });
+
+  it('add-set confirmation preserves an operation appended while the request was in flight', async () => {
+    const { deps, storage } = makeDeps({ getConnectivity: () => 'online' });
+    const appendedOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000777';
+    (deps.api as WorkoutServerApi).addWorkoutSet = mock(async () => {
+      const current = await storage.read('user-1');
+      if (current.kind !== 'ok') throw new Error('expected doc');
+      const appended: WorkoutDraftOperation = {
+        type: 'update-set',
+        workoutId: workout().id,
+        setId: exercise().sets[0].id,
+        payload: { completed: true },
+        clientOpId: appendedOpId,
+      };
+      const written = await storage.write({
+        ...current.document,
+        revision: current.document.revision + 1,
+        savedAt: current.document.savedAt + 1,
+        pendingOperations: [...current.document.pendingOperations, appended],
+      });
+      if (written.kind !== 'ok') throw new Error(`append failed: ${written.kind}`);
+      return { id: '55555555-5555-4555-8555-555555555555' };
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('server-confirmed');
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    expect(read.document.pendingOperations).toHaveLength(1);
+    const remaining = read.document.pendingOperations[0];
+    expect(remaining.type).toBe('update-set');
+    if (remaining.type === 'update-set') expect(remaining.clientOpId).toBe(appendedOpId);
+    const sets = read.document.workoutSnapshot?.exercises[0].sets ?? [];
+    expect(sets.some((s) => s.id === '55555555-5555-4555-8555-555555555555')).toBe(true);
+    expect(sets.some((s) => String(s.id).startsWith('local_set:'))).toBe(false);
+  });
+
+  it('repeated confirmation does not duplicate the set or re-create the operation', async () => {
+    const { deps, storage } = makeDeps({ getConnectivity: () => 'online' });
+    let apiCalls = 0;
+    (deps.api as WorkoutServerApi).addWorkoutSet = mock(async () => {
+      apiCalls += 1;
+      const current = await storage.read('user-1');
+      if (current.kind !== 'ok') throw new Error('expected doc');
+      const doc = current.document;
+      const op = doc.pendingOperations[0];
+      if (!op || op.type !== 'add-set') throw new Error('expected add-set op');
+      const provisional = createProvisionalSetId(op.clientOpId);
+      const written = await storage.write({
+        ...doc,
+        revision: doc.revision + 1,
+        savedAt: doc.savedAt + 1,
+        workoutSnapshot: doc.workoutSnapshot
+          ? {
+              ...doc.workoutSnapshot,
+              exercises: doc.workoutSnapshot.exercises.map((ex) => ({
+                ...ex,
+                sets: ex.sets.map((s) => (s.id === provisional ? { ...s, id: '55555555-5555-4555-8555-555555555555' } : s)),
+              })),
+            }
+          : null,
+        pendingOperations: doc.pendingOperations.filter((candidate) => candidate !== op),
+      });
+      if (written.kind !== 'ok') throw new Error(`finalize failed: ${written.kind}`);
+      return { id: '55555555-5555-4555-8555-555555555555' };
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('server-confirmed');
+    expect(apiCalls).toBe(1);
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    expect(read.document.pendingOperations).toHaveLength(0);
+    const sets = read.document.workoutSnapshot?.exercises[0].sets ?? [];
+    expect(sets.filter((s) => s.id === '55555555-5555-4555-8555-555555555555')).toHaveLength(1);
+    expect(sets.some((s) => String(s.id).startsWith('local_set:'))).toBe(false);
+  });
+
+  for (const status of [404, 409, 422]) {
+    it(`definitive ${status} is represented as a durable server rejection`, async () => {
+      const completeWorkout = mock(async () => undefined);
+      const { deps, storage } = makeDeps({
+        getConnectivity: () => 'online',
+        api: makeApi({
+          updateWorkoutSet: mock(async () => {
+            throw { response: { status } };
+          }),
+          completeWorkout,
+        }),
+      });
+      const c = createWorkoutMutationCoordinator(deps);
+      const res = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
+      expect(res.kind).toBe('rejected');
+      const read = await storage.read('user-1');
+      if (read.kind !== 'ok') throw new Error('expected doc');
+      expect(read.document.pendingOperations).toHaveLength(1);
+      const op = read.document.pendingOperations[0];
+      expect(op.type).toBe('update-set');
+      expect(op.state).toBe('server_rejected');
+      if (op.type === 'update-set') {
+        expect(op.setId).toBe(exercise().sets[0].id);
+        expect(op.payload).toEqual({ completed: true });
+      }
+      const second = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+      expect(second.kind).toBe('persisted-pending');
+      expect(completeWorkout.mock.calls.length).toBe(0);
+    });
+  }
+
+  it('a server-confirmed operation stops blocking later direct API execution', async () => {
+    const { deps } = makeDeps({ getConnectivity: () => 'online' });
+    const c = createWorkoutMutationCoordinator(deps);
+    const first = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
+    expect(first.kind).toBe('server-confirmed');
+    const second = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+    expect(second.kind).toBe('server-confirmed');
+    expect((deps.api.completeWorkout as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(1);
+  });
+
+  it('keeps per-user queues isolated when one user has an in-flight request', async () => {
+    const sharedStorage = createWorkoutDraftStorage({ asyncStorage: createInMemoryWorkoutDraftStorage() });
+    let releaseFirst!: () => void;
+    const firstCanFinish = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted!: () => void;
+    const firstStartedPromise = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    const calls: string[] = [];
+    const { deps: deps1 } = makeDeps({
+      storage: sharedStorage,
+      getServerUserId: () => 'user-1',
+      ownerStore: ownerStoreFor('user-1'),
+      api: makeApi({
+        updateWorkoutSet: mock(async () => {
+          calls.push('user-1');
+          firstStarted();
+          await firstCanFinish;
+        }),
+      }),
+    });
+    const { deps: deps2 } = makeDeps({
+      storage: sharedStorage,
+      getServerUserId: () => 'user-2',
+      ownerStore: ownerStoreFor('user-2'),
+      api: makeApi({
+        addWorkoutSet: mock(async () => {
+          calls.push('user-2');
+          return { id: '55555555-5555-4555-8555-555555555555' };
+        }) as unknown as WorkoutServerApi['addWorkoutSet'],
+      }),
+    });
+    const c1 = createWorkoutMutationCoordinator(deps1);
+    const c2 = createWorkoutMutationCoordinator(deps2);
+    const first = c1.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
+    await firstStartedPromise;
+    const second = await c2.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(second.kind).toBe('server-confirmed');
+    expect(calls).toEqual(['user-1', 'user-2']);
+    releaseFirst();
+    expect((await first).kind).toBe('server-confirmed');
+  });
+
+  it('add-set confirmation does not finalize when the provisional set is missing', async () => {
+    const { deps, storage } = makeDeps({ getConnectivity: () => 'online' });
+    (deps.api as WorkoutServerApi).addWorkoutSet = mock(async () => {
+      const current = await storage.read('user-1');
+      if (current.kind !== 'ok') throw new Error('expected doc');
+      const op = current.document.pendingOperations[0];
+      if (!op || op.type !== 'add-set') throw new Error('expected add-set op');
+      const provisional = createProvisionalSetId(op.clientOpId);
+      const written = await storage.write({
+        ...current.document,
+        revision: current.document.revision + 1,
+        savedAt: current.document.savedAt + 1,
+        workoutSnapshot: current.document.workoutSnapshot
+          ? {
+              ...current.document.workoutSnapshot,
+              exercises: current.document.workoutSnapshot.exercises.map((ex) => ({
+                ...ex,
+                sets: ex.sets.filter((s) => s.id !== provisional),
+              })),
+            }
+          : null,
+      });
+      if (written.kind !== 'ok') throw new Error(`write failed: ${written.kind}`);
+      return { id: '55555555-5555-4555-8555-555555555555' };
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'add-set', workoutId: workout().id, workoutExerciseId: exercise().id, snapshot: snapshot() });
+    expect(res.kind).toBe('persisted-pending');
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    const op = read.document.pendingOperations[0];
+    expect(op.type).toBe('add-set');
+    if (op.type === 'add-set') {
+      expect(op.state).toBe('confirmed_unfinalized');
+      expect(op.serverSetId).toBe('55555555-5555-4555-8555-555555555555');
+    }
+  });
+
+  it('complete-workout confirmation persists a real completion timestamp', async () => {
+    const { deps, storage } = makeDeps({ getConnectivity: () => 'online' });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'complete-workout', workoutId: workout().id, snapshot: snapshot() });
+    expect(res.kind).toBe('server-confirmed');
+    const read = await storage.read('user-1');
+    if (read.kind !== 'ok') throw new Error('expected doc');
+    expect(read.document.pendingOperations).toHaveLength(0);
+    expect(read.document.workoutSnapshot?.workout.status).toBe('completed');
+    const completedAt = read.document.workoutSnapshot?.workout.completedAt;
+    expect(completedAt).not.toBe(new Date(0).toISOString());
+    expect(Date.parse(completedAt ?? '')).toBeGreaterThanOrEqual(1_700_000_000_000);
+  });
+
+  it('authenticated user without an owner record fails closed without touching the draft', async () => {
+    const { deps, storage } = makeDeps({
+      getConnectivity: () => 'online',
+      ownerStore: { getItemAsync: async () => null, setItemAsync: async () => {}, deleteItemAsync: async () => {} },
+    });
+    const c = createWorkoutMutationCoordinator(deps);
+    const res = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
+    expect(res.kind).toBe('rejected');
+    if (res.kind === 'rejected') expect(res.reason).toBe('no-owner');
+    expect((deps.api.updateWorkoutSet as unknown as { mock: { calls: unknown[] } }).mock.calls.length).toBe(0);
+    expect((await storage.read('user-1')).kind).toBe('missing');
   });
 });

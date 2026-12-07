@@ -120,6 +120,61 @@ describe('validateWorkoutDraftDocument', () => {
     expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(true);
   });
 
+  it('keeps old v1 operations without state metadata as pending', () => {
+    const doc = baseDraftDocument({
+      pendingOperations: [{ type: 'complete-workout', workoutId: baseWorkout().id }],
+    });
+    const parsed = parseWorkoutDraftDocument(JSON.stringify(doc), 'user-1');
+    expect(parsed.kind).toBe('ok');
+    if (parsed.kind === 'ok') expect(parsed.document.pendingOperations[0].state).toBeUndefined();
+  });
+
+  it('round-trips explicit operation state metadata', () => {
+    const doc = baseDraftDocument({
+      pendingOperations: [
+        {
+          type: 'update-set',
+          workoutId: baseWorkout().id,
+          setId: baseExercise().sets[0].id,
+          payload: { completed: true },
+          clientOpId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a14',
+          state: 'server_rejected',
+        },
+        {
+          type: 'add-set',
+          workoutId: baseWorkout().id,
+          workoutExerciseId: baseExercise().id,
+          payload: { reps: 5 },
+          clientOpId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a15',
+          state: 'confirmed_unfinalized',
+          serverSetId: 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31',
+        },
+      ],
+    });
+    const parsed = parseWorkoutDraftDocument(JSON.stringify(doc), 'user-1');
+    expect(parsed.kind).toBe('ok');
+    if (parsed.kind === 'ok') {
+      expect(parsed.document.pendingOperations[0].state).toBe('server_rejected');
+      const add = parsed.document.pendingOperations[1];
+      expect(add.type).toBe('add-set');
+      if (add.type === 'add-set') expect(add.serverSetId).toBe('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31');
+    }
+  });
+
+  it('rejects unknown operation state values', () => {
+    const doc = baseDraftDocument({
+      pendingOperations: [
+        {
+          type: 'complete-workout',
+          workoutId: baseWorkout().id,
+          // biome-ignore lint/suspicious/noExplicitAny: testing invalid state
+          state: 'gave_up' as any,
+        },
+      ],
+    });
+    expect(validateWorkoutDraftDocument(doc, 'user-1').ok).toBe(false);
+  });
+
   it('rejects invalid schema version', () => {
     expect(validateWorkoutDraftDocument({ ...baseDraftDocument(), schemaVersion: 0 }, 'user-1').ok).toBe(
       false,

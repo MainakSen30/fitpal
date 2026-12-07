@@ -111,9 +111,18 @@ function ensureSnapshot(doc: WorkoutDraftDocument | null, input: WorkoutMutation
   return cloneSnapshot(input.snapshot);
 }
 
-function nextRevision(doc: WorkoutDraftDocument | null): number {
-  if (!doc) return 1;
-  return doc.revision + 1;
+/**
+ * Storage keeps an ordering floor that advances even when a write fails, so a
+ * retry must mint a revision above it or it is rejected as stale forever.
+ */
+function nextWriteRevision(
+  storage: WorkoutDraftStorageController,
+  userId: string,
+  doc: WorkoutDraftDocument | null,
+): number {
+  const persisted = doc?.revision ?? 0;
+  const floor = storage._getLatestKnownRevision(userId) ?? 0;
+  return Math.max(persisted, floor) + 1;
 }
 
 function applyUpdateSet(snapshot: WorkoutDraftSnapshot, input: UpdateSetInput): WorkoutDraftSnapshot | 'missing' {
@@ -155,8 +164,9 @@ function applyAddSet(
 }
 
 function applyCompleteWorkout(snapshot: WorkoutDraftSnapshot): WorkoutDraftSnapshot {
+  // completedAt is set only when the server-confirmed transition is persisted.
   return {
-    workout: { ...snapshot.workout, status: 'completed', completedAt: snapshot.workout.completedAt ?? new Date(0).toISOString() },
+    workout: { ...snapshot.workout, status: 'completed' },
     exercises: snapshot.exercises,
   };
 }
@@ -226,10 +236,6 @@ async function persistOrReject(
   return { ok: false, reason: 'storage-error', error: res.error };
 }
 
-function opState(op: WorkoutDraftOperation): WorkoutDraftOperationState {
-  return op.state ?? 'pending';
-}
-
 function hasBlockingOps(doc: WorkoutDraftDocument | null): boolean {
   // Any recorded op (pending/ambiguous/rejected/confirmed_unfinalized) blocks direct bypass.
   return (doc?.pendingOperations.length ?? 0) > 0;
@@ -278,10 +284,8 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
     if (deps.isServerAuthenticated() && typeof serverUserId === 'string' && serverUserId.length > 0) {
       const access = await resolveLocalDraftAccess(serverUserId, deps.ownerStore);
       if (access.kind === 'allowed') return { ok: true, userId: serverUserId };
-      if (access.kind === 'owner-mismatch') return { ok: false, reason: 'owner-mismatch' };
-      // No local owner record but server is authenticated; record was not established.
-      // Fall back to server user as owner scope ONLY for local persistence (no API implied here).
-      return { ok: true, userId: serverUserId };
+      // Missing/corrupt owner or a different account: fail closed, leave the draft untouched.
+      return { ok: false, reason: access.kind === 'owner-mismatch' ? 'owner-mismatch' : 'no-owner' };
     }
 
     // Not server-authenticated: may use restricted local owner only for local draft scope.
@@ -295,15 +299,9 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
     const serverUserId = deps.getServerUserId();
     if (typeof serverUserId !== 'string' || serverUserId !== userId) return false;
     const access = await resolveLocalDraftAccess(serverUserId, deps.ownerStore);
-    // Require explicit owner match for server execution when owner record exists.
-    // If no owner record exists but server is authenticated as same user, allow only when we have
-    // a server-resolved session (caller already checked). We still require a positive access result.
-    if (access.kind === 'allowed') return true;
-    // If no owner record yet (fresh install before record), allow server execution only when
-    // the server-authenticated user is the one we are persisting for and session is authenticated.
-    // This does not grant access to another user's draft because userId came from server session here.
-    if (access.kind === 'no-owner' && serverUserId === userId) return true;
-    return false;
+    // A local owner record never authorizes by itself; an explicit match with the
+    // server-resolved account is required. Missing/corrupt owner fails closed.
+    return access.kind === 'allowed';
   }
 
   async function mutate(input: WorkoutMutationInput): Promise<WorkoutMutationOutcome> {
@@ -384,7 +382,13 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
 
       // Pending operation must reference the same workout.
       const pendingOps = [...(existing?.pendingOperations ?? []), operation];
-      const doc = buildDocument(userId, nextRevision(existing), deps.now(), nextSnapshot, pendingOps);
+      const doc = buildDocument(
+        userId,
+        nextWriteRevision(deps.storage, userId, existing),
+        deps.now(),
+        nextSnapshot,
+        pendingOps,
+      );
       const persisted = await persistOrReject(deps.storage, doc);
       if (!persisted.ok) {
         return { kind: 'rejected', reason: persisted.reason, error: persisted.error };
@@ -404,13 +408,7 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
       // Attempt server execution for the just-persisted op (only when it was the only pending op).
       sendingUsers.add(userId);
       try {
-        return await attemptServerForSingleOp({
-          deps,
-          userId,
-          doc,
-          opIndex: doc.pendingOperations.length - 1,
-          operation,
-        });
+        return await attemptServerForSingleOp({ deps, userId, doc, operation });
       } finally {
         sendingUsers.delete(userId);
       }
@@ -448,7 +446,7 @@ async function markOperationState(
   const nextOp = { ...existing, state } as WorkoutDraftOperation;
   const nextDoc = buildDocument(
     userId,
-    nextRevision(current),
+    nextWriteRevision(deps.storage, userId, current),
     deps.now(),
     current.workoutSnapshot ?? fallback,
     replaceOpAt(current.pendingOperations, actualIndex, nextOp),
@@ -464,10 +462,9 @@ async function attemptServerForSingleOp(args: {
   deps: WorkoutMutationCoordinatorDeps;
   userId: string;
   doc: WorkoutDraftDocument;
-  opIndex: number;
   operation: WorkoutDraftOperation;
 }): Promise<WorkoutMutationOutcome> {
-  const { deps, userId, doc, opIndex, operation } = args;
+  const { deps, userId, doc, operation } = args;
   const opId = 'clientOpId' in operation && operation.clientOpId ? operation.clientOpId : 'unknown';
 
   try {
@@ -479,7 +476,7 @@ async function attemptServerForSingleOp(args: {
         return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
       }
       await deps.api.updateWorkoutSet(operation.workoutId, operation.setId, operation.payload);
-      return await confirmAndRemoveOp(deps, userId, doc, opIndex, operation, null);
+      return await confirmAndRemoveOp(deps, userId, doc, operation, null);
     }
 
     if (operation.type === 'add-set') {
@@ -487,12 +484,12 @@ async function attemptServerForSingleOp(args: {
         ...operation.payload,
         clientOpId: operation.clientOpId,
       });
-      return await confirmAndRemoveOp(deps, userId, doc, opIndex, operation, result ?? null);
+      return await confirmAndRemoveOp(deps, userId, doc, operation, result ?? null);
     }
 
     // complete-workout
     await deps.api.completeWorkout(operation.workoutId);
-    return await confirmAndRemoveOp(deps, userId, doc, opIndex, operation, null);
+    return await confirmAndRemoveOp(deps, userId, doc, operation, null);
   } catch (error) {
     if (isAmbiguousWorkoutApiError(error)) {
       // Keep the original operation and identity. Mark ambiguous (may have applied). No retry.
@@ -520,7 +517,6 @@ async function confirmAndRemoveOp(
   deps: WorkoutMutationCoordinatorDeps,
   userId: string,
   doc: WorkoutDraftDocument,
-  opIndex: number,
   operation: WorkoutDraftOperation,
   serverResult: unknown,
 ): Promise<WorkoutMutationOutcome> {
@@ -559,8 +555,14 @@ async function confirmAndRemoveOp(
       isRecord(serverResult) && typeof serverResult.workoutExerciseId === 'string'
         ? serverResult.workoutExerciseId
         : null;
-    const responseConsistent =
-      serverId !== null && (responseExerciseId === null || responseExerciseId === operation.workoutExerciseId);
+    const exerciseMatches =
+      responseExerciseId === null || responseExerciseId === operation.workoutExerciseId;
+    // The provisional set is the local half of the identity transition. Without it
+    // there is no transition to durably persist, so finalization must not claim success.
+    const provisionalPresent = nextSnapshot.exercises.some((ex) =>
+      ex.sets.some((s) => s.id === provisionalId),
+    );
+    const responseConsistent = serverId !== null && exerciseMatches && provisionalPresent;
 
     if (!responseConsistent) {
       // Server may have accepted, but we cannot safely map provisional->server id.
@@ -568,11 +570,18 @@ async function confirmAndRemoveOp(
       const unresolved: WorkoutDraftOperation = {
         ...operation,
         state: 'confirmed_unfinalized',
-        ...(serverId ? { serverSetId: serverId } : {}),
+        // A set id reported for another exercise is not safe reconciliation evidence.
+        ...(serverId && exerciseMatches ? { serverSetId: serverId } : {}),
       };
       nextOps = replaceOpAt(current.pendingOperations, actualIndex, unresolved);
       nextSnapshot = cloneSnapshot(base);
-      const nextDoc = buildDocument(userId, nextRevision(current), deps.now(), nextSnapshot, nextOps);
+      const nextDoc = buildDocument(
+        userId,
+        nextWriteRevision(deps.storage, userId, current),
+        deps.now(),
+        nextSnapshot,
+        nextOps,
+      );
       const persisted = await persistOrReject(deps.storage, nextDoc);
       const snap = persisted.ok ? nextSnapshot : (doc.workoutSnapshot ?? nextSnapshot);
       return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
@@ -591,7 +600,13 @@ async function confirmAndRemoveOp(
     };
   }
 
-  const nextDoc = buildDocument(userId, nextRevision(current), deps.now(), nextSnapshot, nextOps);
+  const nextDoc = buildDocument(
+    userId,
+    nextWriteRevision(deps.storage, userId, current),
+    deps.now(),
+    nextSnapshot,
+    nextOps,
+  );
   const persisted = await persistOrReject(deps.storage, nextDoc);
   if (!persisted.ok) {
     // Server confirmed but local confirmation persist failed; keep durable info.
@@ -606,7 +621,13 @@ async function confirmAndRemoveOp(
       };
       // Re-read not needed: we know current had the op; best-effort mark on current.
       const fallbackOps = replaceOpAt(current.pendingOperations, actualIndex, unresolved);
-      const fallbackDoc = buildDocument(userId, nextRevision(current), deps.now(), current.workoutSnapshot ?? base, fallbackOps);
+      const fallbackDoc = buildDocument(
+        userId,
+        nextWriteRevision(deps.storage, userId, current),
+        deps.now(),
+        current.workoutSnapshot ?? base,
+        fallbackOps,
+      );
       const marked = await persistOrReject(deps.storage, fallbackDoc);
       const snap = marked.ok ? (fallbackDoc.workoutSnapshot ?? base) : (doc.workoutSnapshot ?? base);
       return { kind: 'persisted-pending', operationId: opId, snapshot: snap };
