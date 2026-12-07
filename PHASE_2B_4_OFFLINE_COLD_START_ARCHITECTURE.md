@@ -29,6 +29,7 @@ Where platform documentation could not settle a behavior, it is marked `[U]` rat
 |---|---|---|
 | v1 | 2026-12-07 | Initial architecture report (commit `7ea5f5e`). |
 | v2 | 2026-12-07 | Correction pass. Fixed the offline-record key (fixed, not user-scoped); replaced the unverified device-credential fallback claim with verified biometric-only SecureStore behavior; documented the coordinator's owner-only local-persistence gap and added a capability-based boundary; separated product expiry from clock-tamper security; resolved the completed-workout recovery contradiction; added opt-in lifecycle, error taxonomy, race/generation rules, and protected-record deletion/ logout handling; revised the implementation sequence and Phase 2C gates. |
+| v3 | 2026-12-07 | 2B.4.3 implementation notes: sanctioned opt-in provisioning workflow, live-session identity requirement, independent owner/draft reads, biometric availability, typed provisioning outcomes, deterministic replacement, single-flight/supersession, capability never issued during provisioning, Workout-screen opt-in surface, durable-revocation limitation and plan, §12.2 expiry boundary reconciled to the code (`now >= expiresAt`). |
 
 ---
 
@@ -309,16 +310,21 @@ The fixed key is consistent with the existing **one draft per user** and the scr
 
 ### 6.3 Provisioning rules
 
+Implemented in 2B.4.3 as `provisionOfflineWorkoutAuthorizationRecord` in `offline-workout-authorization-storage.ts`, the same module as the private writer, so the raw writer has exactly one production caller. `[P]`
+
 Write/refresh the record only when all hold. `[P]`
 
-1. `session.status === 'authenticated'` with a server-resolved `session.user.id`. `[C]` for the identity source.
-2. `resolveLocalDraftAccess(session.user.id) === allowed`. `[C]`
-3. `recoverableDraftWorkout(draft) !== null`. `[C]`
-4. The user opted in (§9.2).
-5. `SecureStore.canUseBiometricAuthentication()` is true. `[D]`
-6. The draft is `in_progress`, **or** `completed` with unresolved operations (provision so the user can inspect it offline; it remains read-only). `[P]`
+1. The call carries explicit opt-in (`optedIn: true`), originating from a deliberate user action (§9.2). A persisted setting or automatic lifecycle event must not set it in this phase.
+2. `session.getSnapshot()` reports `status === 'authenticated'` **and** a non-empty `user.id`. `loading`, `unauthenticated`, `error`, network-failed resolution, and `authenticated` with `user: null` all deny. Token presence, JWT payloads, the local owner id and caller input are never identity sources. `[C]` for the snapshot shape.
+3. `SecureStore.canUseBiometricAuthentication()` returns `true`; a throw is a distinct `biometric-check-failed` outcome. The caller supplies only the probe function, never a boolean.
+4. The owner is re-read independently via `WORKOUT_DRAFT_OWNER_KEY` and parsed with `parseLocalWorkoutDraftOwner`; it must equal the live session user id. Caller-supplied owner values are never authoritative.
+5. The draft is re-read independently via `WorkoutDraftStorageController.read(session.user.id)`; a `user-mismatch` read denies, and corrupt/missing drafts are never overwritten.
+6. Pure eligibility and record construction run through `checkOfflineWorkoutProvisioningEligibility` / `createOfflineWorkoutAuthorizationRecord`: a recoverable single workout, `in_progress`, **or** `completed` with unresolved operations (provisioned so it can be inspected offline; remains read-only). Ambiguous multi-workout drafts and completed-finalized drafts deny. `[P]`
+7. The live identity and a provisioning epoch are revalidated immediately before persistence, and again after it. A session change, a newer attempt, or an invalidation makes the attempt `superseded` and it never reports success.
+8. Exactly one protected write to the fixed key with the existing schema and TTL. An existing record is replaced deterministically by the same single write; no read-modify-write and no expiry extension. A failed or rejected write never reports success. `[P]`
+9. No capability is minted or returned. Capability issuance remains exclusive to `unlockOfflineWorkoutAuthorization`. `[P]`
 
-If any check fails: do not write, do not delete existing data. `[P]`
+If any check fails: do not write, do not delete existing data. Outcomes are typed (`OfflineWorkoutProvisioningFailure`), not thrown, except where the caller itself throws (a probe that throws is caught and mapped). `[P]`
 
 ### 6.4 Unlock rules
 
@@ -560,13 +566,14 @@ Do not drop or reorder operations. `[C]` documents preserve order and `hasBlocki
 
 | Event | Behavior |
 |---|---|
-| Where the user enables it | Profile → Preferences (or Security) toggle: "Keep this workout available offline". `[P]` |
-| When provisioning happens | On toggle-on while a recoverable draft exists and the session is server-authenticated; also refreshed on app foreground while still authenticated and the workout is still recoverable. `[P]` |
-| Automatic after opt-in? | Yes, provision automatically once all §6.3 checks pass; no second prompt on iOS create; Android may prompt. `[D]` + `[P]` |
-| Disable | Toggle off → attempt protected delete (may prompt), invalidate capability, and clear/rotate the non-protected owner marker so validation fails closed. `[P]` |
-| No recoverable workout | No record; copy: "Available once you start a workout." `[P]` |
+| Where the user enables it | 2B.4.3 implementation: a small "Offline recovery" card on the Workout screen, rendered only when a recoverable draft exists and the screen is in its authenticated state. The card uses an explicit confirmation dialog; there is no auto-consent and no broad settings redesign. The earlier Profile → Preferences toggle is deferred. `[P]` |
+| When provisioning happens | Only on the explicit "Enable offline recovery" confirmation, while the recovered draft and a live server-authenticated session exist. There is no automatic foreground refresh in 2B.4.3. `[P]` |
+| What the copy must say | That device biometrics are required, that the workout draft stays on the device and is **not encrypted** by this setting, and that offline access is **not active** in this version. Success is shown only after the protected write succeeds. `[P]` |
+| Duplicate submissions | The card disables its action while a save is in flight; concurrent attempts are sequenced so a newer attempt supersedes an older one, which then returns `superseded` and shows no success. `[P]` |
+| Disable / opt-out | Not implemented in 2B.4.3. Deferred to the lifecycle phase (2B.4.7), which attempts protected deletion, invalidates the capability and clears/rotates the owner marker. `[P]` |
+| No recoverable workout | No record and no card: the 2B.4.3 opt-in surface renders only when a recoverable draft exists. `[P]` |
 | Different user signs in | Overwrite foreign record after new identity confirmed; never expose the old draft. `[P]` |
-| Workout completed + all ops resolved | Delete record (best effort). If deletion fails, `recoverableDraftWorkout` returns null for completed-with-no-ops, so it is not recovered. `[P]` |
+| Workout completed + all ops resolved | Delete record (best effort, deferred to lifecycle phase). `recoverableDraftWorkout` already returns null for completed-with-no-ops, so it is not recovered even if the record survives. `[P]` |
 | Account-wide offline login | Explicitly **not** introduced. `[P]` |
 
 ### 9.3 Logout and protected-record deletion
@@ -583,6 +590,14 @@ Proposed safe lifecycle (`[P]`, requires approval because it changes logout sema
 6. Do not delete the draft (preserves data and matches current behavior). `[C]`
 
 This ensures a protected record cannot remain *usable* after logout merely because cleanup could not access it. `[P]`
+
+### 9.3.1 Durable revocation limitation (2B.4.3)
+
+`clearOfflineWorkoutAuthorizationRecord()` invalidates the generation first and then attempts to delete the fixed key. **Deletion can fail while the protected record remains.** In that case revocation is in-memory only: the next restart/re-unlock can read the surviving record again, because there is no durable tombstone or revocation epoch in this phase. `[P]` + `[D]`
+
+- 2B.4.3 does **not** claim durable revocation, and provisioning does not silently re-provision over a possibly uncleared record.
+- The smallest safe contract for the lifecycle phase is an owner-scoped, non-protected authorization epoch (or tombstone) written before the protected delete; a surviving record is then rejected whenever the epoch no longer matches, even if deletion failed. That is a separate store and needs explicit approval.
+- Until then, callers must treat `clearOfflineWorkoutAuthorizationRecord` as "best-effort delete, guaranteed in-memory invalidation" and must not promise the user removal after restart.
 
 ### 9.4 Race and generation rules
 
@@ -674,7 +689,7 @@ Only a verified **network** failure exposes the offline entry point. 401/403 are
 
 ### 12.2 Fail-closed validation
 
-Reject the record when any of: `issuedAt`/`expiresAt` not finite integers, `<= 0`, `> Number.MAX_SAFE_INTEGER`, `expiresAt <= issuedAt`, `expiresAt - issuedAt` implausibly large, `now < issuedAt` (rollback), or `now > expiresAt` (expiry). `[P]`
+Reject the record when any of: `issuedAt`/`expiresAt` not finite integers, `<= 0`, `> Number.MAX_SAFE_INTEGER`, `expiresAt <= issuedAt`, `expiresAt - issuedAt` implausibly large, `now < issuedAt` (rollback), or `now >= expiresAt` (expiry). The boundary is exclusive in code and in this document. `[P]`
 
 ### 12.3 Device restart / time zone
 
@@ -746,7 +761,7 @@ Do not invent a secure monotonic solution. None is available with current depend
 
 ## 14. Revised implementation sequence
 
-None is authorized yet. Each phase is small, reviewable and revertible. `[P]`
+2B.4.1–2B.4.3 are implemented; later phases remain unauthorized. Each phase is small, reviewable and revertible. `[P]`
 
 ### 2B.4.1 — Pure authorization model and strict record validation
 
@@ -767,14 +782,16 @@ None is authorized yet. Each phase is small, reviewable and revertible. `[P]`
 - **Risks:** platform variance; biometric-only limitation.
 - **Rollback:** delete adapter.
 
-### 2B.4.3 — Opt-in, provisioning, and account lifecycle
+### 2B.4.3 — Opt-in and protected provisioning (implemented)
 
-- **Scope:** preferences toggle, provisioning/refresh rules, foreign-record overwrite on account switch, profile copy.
-- **Files:** preferences screen, provisioning helper, session integration point (additive), tests.
-- **Tests:** §13.2 provisioning/account-switch.
-- **Acceptance:** no record without opt-in + auth + owner + recoverable draft + biometrics.
-- **Risks:** touching session-adjacent code; keep additive.
-- **Rollback:** remove toggle and helper call.
+- **Scope:** one explicit opt-in surface, the sanctioned provisioning workflow, typed outcomes, deterministic replacement, single-flight sequencing, provisioning tests, and this document.
+- **Files:** `offline-workout-authorization-storage.ts` (sanctioned workflow + private writer caller), `offline-workout-authorization-provisioning.ts` (production wiring), `components/workout/OfflineRecoveryCard.tsx` (opt-in card), `app/(tabs)/workout.tsx` (contextual placement only), adapter tests.
+- **Boundary:** identity comes only from `session.getSnapshot()`; owner and draft are re-read through the existing storage modules; a caller cannot supply an identity, owner, draft or `OfflineWorkoutAuthorizationRecord`. No capability is issued. Failure never reports success.
+- **Tests:** explicit opt-in, all session statuses including `authenticated` with `user: null`, owner missing/mismatch/storage error, draft missing/corrupt/invalid/user-mismatch/storage error, ambiguous and completed-finalized drafts, completed-with-ops read-only success, biometric unavailability and probe failure, replacement of an existing record, protected-write failures, no raw-writer export, session change during owner read / draft read / write, invalidation in flight, concurrent newer-attempt-wins, and failed-newer-attempt-does-not-revive-an-older one.
+- **Acceptance:** no record without opt-in + live server-authenticated user + matching owner + recoverable draft + biometric availability + successful protected write.
+- **Not enabled in this phase:** the offline route, SessionGate bypass, coordinator capability enforcement, replay/sync, draft encryption, automatic provisioning/refresh, opt-out/disable, logout/account-switch cleanup, durable revocation, PIN fallback, and any native config change.
+- **Risks:** deletion can fail while the protected record survives (see §9.3.1); the card's copy and placement are a smallest-surface choice, not a final settings design; physical-device prompt/deletion behavior is still unverified.
+- **Rollback:** remove the card from `workout.tsx`, then delete the wiring, the card, and the provisioning workflow; the private writer returns to unused.
 
 ### 2B.4.4 — Restricted SessionGate and route
 
@@ -851,6 +868,7 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 - **Clock tampering is unsolvable locally.** Seven days is policy, not proof. `[U]`
 - **No device-credential fallback** with the installed SecureStore API. Devices without biometrics cannot use offline recovery under the recommended design. `[D]` + `[O]`
 - **Deletion semantics are not fully documented** (iOS) and may prompt (Android). Logout must rely on the owner-clear fail-safe, not on deletion success. `[D]` + `[U]`
+- **2B.4.3 revocation is not durable.** If protected deletion fails, a surviving record can be re-read after restart; see §9.3.1 for the proposed epoch/tombstone contract. `[P]` + `[D]`
 - **Draft is plaintext in AsyncStorage.** Encryption is a separate decision. `[C]` + `[O]`
 - **Platform variance** must be tested on physical iOS/Android; simulators do not enforce biometric retrieval. `[D]`
 - **Web is unsupported.** `[D]`

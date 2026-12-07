@@ -22,6 +22,7 @@ import {
   DashboardSkeleton,
 } from '../../src/components/dashboard/DashboardUI';
 import { RestTimerCard } from '../../src/components/rest-timer';
+import { OfflineRecoveryCard } from '../../src/components/workout/OfflineRecoveryCard';
 import { useRestTimer } from '../../src/lib/rest-timer-provider';
 import { findWorkoutSetContext, shouldStartRestTimerAfterSetMutation } from '../../src/lib/workout-rest-timer';
 import {
@@ -58,6 +59,7 @@ import { useConnectivity } from '../../src/lib/connectivity';
 import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
 import { logbookKeys } from '../../src/lib/logbook';
 import { useSessionSnapshot } from '../../src/lib/session';
+import { resolveOfflineWorkoutRecovery } from '../../src/lib/offline-workout-authorization';
 import { brand, radii, spacing } from '../../src/theme/tokens';
 
 export default function WorkoutScreen() {
@@ -105,6 +107,11 @@ export default function WorkoutScreen() {
   const activeDraft = useMemo(
     () => draftForWorkout(persistedDraft, activeWorkout?.id ?? null),
     [persistedDraft, activeWorkout],
+  );
+  // Opt-in is offered only when a saved workout can actually be provisioned.
+  const draftRecovery = useMemo(
+    () => (persistedDraft ? resolveOfflineWorkoutRecovery(persistedDraft) : null),
+    [persistedDraft],
   );
 
   const detailQuery = useQuery({
@@ -302,6 +309,12 @@ export default function WorkoutScreen() {
               : 'Your next scheduled session will appear here when you start it.'}
           </Text>
         </View>
+
+        {enabled && draftRecovery?.recoverable ? (
+          <View style={styles.offlineSection}>
+            <OfflineRecoveryCard readOnly={draftRecovery.readOnly} />
+          </View>
+        ) : null}
 
         {staleRefreshFailed ? (
           <Text style={styles.notice}>Could not refresh. Showing the last loaded session.</Text>
@@ -545,6 +558,9 @@ const styles = StyleSheet.create({
   notice: {
     color: brand.cream400,
     fontSize: 12,
+    marginBottom: spacing.md,
+  },
+  offlineSection: {
     marginBottom: spacing.md,
   },
   stack: {

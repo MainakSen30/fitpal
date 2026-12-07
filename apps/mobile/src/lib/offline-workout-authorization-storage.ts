@@ -1,8 +1,9 @@
 import {
   OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+  checkOfflineWorkoutProvisioningEligibility,
+  createOfflineWorkoutAuthorizationRecord,
   evaluateOfflineWorkoutAuthorization,
   parseOfflineWorkoutAuthorizationRecord,
-  validateOfflineWorkoutAuthorizationTime,
   type OfflineWorkoutAuthorizationCapability,
   type OfflineWorkoutAuthorizationDenialReason,
   type OfflineWorkoutAuthorizationRecord,
@@ -151,6 +152,11 @@ function mapDenial(reason: OfflineWorkoutAuthorizationDenialReason): OfflineWork
 const issuedCapabilities = new WeakSet<object>();
 let authorizationGeneration = 0;
 let unlockSequence = 0;
+// Provisioning is separately sequenced from capability issuance: a newer
+// attempt or an invalidation supersedes an in-flight attempt, and provisioning
+// never mints a capability.
+let provisionSequence = 0;
+let provisionEpoch = 0;
 
 function issueCapability(
   record: OfflineWorkoutAuthorizationRecord,
@@ -189,6 +195,8 @@ export function isValidOfflineWorkoutAuthorizationCapability(
 export function invalidateOfflineWorkoutAuthorization(): { status: 'invalidated'; generation: number } {
   authorizationGeneration += 1;
   unlockSequence += 1;
+  provisionEpoch += 1;
+  provisionSequence += 1;
   return { status: 'invalidated', generation: authorizationGeneration };
 }
 
@@ -333,6 +341,212 @@ export async function clearOfflineWorkoutAuthorizationRecord(
   return deleteProtectedAuthorizationRecord(deps);
 }
 
+export type OfflineWorkoutAuthSessionLike = {
+  getSnapshot: () => {
+    status: 'loading' | 'authenticated' | 'unauthenticated' | 'error';
+    user: { id: string } | null;
+  };
+};
+
+export type OfflineWorkoutProvisioningFailure =
+  | 'opt-in-required'
+  | 'not-server-authenticated'
+  | 'superseded'
+  | 'biometric-check-failed'
+  | 'biometrics-unavailable'
+  | 'owner-missing'
+  | 'owner-storage-error'
+  | 'draft-missing'
+  | 'draft-corrupt'
+  | 'draft-storage-error'
+  | 'identity-mismatch'
+  | 'workout-mismatch'
+  | 'completed-finalized'
+  | 'ambiguous-draft-workout'
+  | 'invalid-draft'
+  | 'invalid-clock'
+  | 'write-failed'
+  | 'write-auth-cancelled'
+  | 'write-biometric-unavailable';
+
+export type OfflineWorkoutProvisioningResult =
+  | { ok: true; workoutId: string; readOnly: boolean }
+  | { ok: false; reason: OfflineWorkoutProvisioningFailure };
+
+export type ProvisionOfflineWorkoutAuthorizationDeps = {
+  /**
+   * Must be true and must originate from a deliberate user action. Never set
+   * this from a persisted setting or an automatic lifecycle event in this phase.
+   */
+  optedIn: boolean;
+  /** Live server-validated session controller (production: the real `session`). */
+  session: OfflineWorkoutAuthSessionLike;
+  secureStore: OfflineWorkoutAuthSecureStoreLike;
+  ownerStore: WorkoutDraftOwnerStorageLike;
+  draftStorage: Pick<WorkoutDraftStorageController, 'read'>;
+  /** Production wiring: `() => SecureStore.canUseBiometricAuthentication()`. */
+  canUseBiometrics: () => boolean;
+  now: () => number;
+  prompt?: string;
+};
+
+function currentServerUserId(session: OfflineWorkoutAuthSessionLike): string | null {
+  try {
+    const snapshot = session.getSnapshot();
+    if (snapshot.status !== 'authenticated' || !snapshot.user) return null;
+    return typeof snapshot.user.id === 'string' && snapshot.user.id.trim().length > 0
+      ? snapshot.user.id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function mapProvisioningDenial(
+  reason: OfflineWorkoutAuthorizationDenialReason,
+): OfflineWorkoutProvisioningFailure {
+  switch (reason) {
+    case 'opt-in-required':
+      return 'opt-in-required';
+    case 'not-server-authenticated':
+      return 'not-server-authenticated';
+    case 'biometrics-unavailable':
+      return 'biometrics-unavailable';
+    case 'missing-owner':
+      return 'owner-missing';
+    case 'owner-mismatch':
+    case 'draft-owner-mismatch':
+      return 'identity-mismatch';
+    case 'missing-draft':
+    case 'missing-snapshot':
+      return 'draft-missing';
+    case 'ambiguous-draft-workout':
+      return 'ambiguous-draft-workout';
+    case 'completed-finalized':
+      return 'completed-finalized';
+    case 'workout-mismatch':
+      return 'workout-mismatch';
+    case 'invalid-draft':
+      return 'invalid-draft';
+    case 'invalid-clock':
+    case 'invalid-timestamp':
+      return 'invalid-clock';
+    case 'invalid-identifier':
+    case 'missing-record':
+    case 'corrupted-record':
+    case 'unsupported-schema':
+    case 'invalid-record-shape':
+    case 'expired':
+    case 'clock-rollback':
+      return 'invalid-draft';
+  }
+}
+
+/**
+ * The ONE sanctioned provisioning workflow and the only production path to
+ * `writeProtectedAuthorizationRecord`. Requires explicit opt-in, a live
+ * server-validated identity, an independent owner/draft read, biometric
+ * availability and a successful protected write. Never issues a capability and
+ * never exposes the record.
+ */
+export async function provisionOfflineWorkoutAuthorizationRecord(
+  deps: ProvisionOfflineWorkoutAuthorizationDeps,
+): Promise<OfflineWorkoutProvisioningResult> {
+  if (!deps.optedIn) return { ok: false, reason: 'opt-in-required' };
+
+  const startUserId = currentServerUserId(deps.session);
+  if (!startUserId) return { ok: false, reason: 'not-server-authenticated' };
+
+  const seq = ++provisionSequence;
+  const epoch = provisionEpoch;
+  const isStale = () =>
+    seq !== provisionSequence ||
+    epoch !== provisionEpoch ||
+    currentServerUserId(deps.session) !== startUserId;
+
+  // Availability must come from the platform capability check, never a caller
+  // boolean or a platform/config assumption.
+  let biometricsAvailable: boolean;
+  try {
+    biometricsAvailable = deps.canUseBiometrics() === true;
+  } catch {
+    return { ok: false, reason: 'biometric-check-failed' };
+  }
+  if (!biometricsAvailable) return { ok: false, reason: 'biometrics-unavailable' };
+  if (isStale()) return { ok: false, reason: 'superseded' };
+
+  // Owner: independent trusted read. The record's userId is never used here.
+  let ownerRaw: string | null;
+  try {
+    ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+  } catch {
+    return { ok: false, reason: isStale() ? 'superseded' : 'owner-storage-error' };
+  }
+  if (isStale()) return { ok: false, reason: 'superseded' };
+  const owner = parseLocalWorkoutDraftOwner(ownerRaw);
+  if (!owner) return { ok: false, reason: 'owner-missing' };
+  if (owner.userId !== startUserId) return { ok: false, reason: 'identity-mismatch' };
+
+  // Draft: independent trusted read scoped to the server-validated user id.
+  let draftRead: Awaited<ReturnType<ProvisionOfflineWorkoutAuthorizationDeps['draftStorage']['read']>>;
+  try {
+    draftRead = await deps.draftStorage.read(startUserId);
+  } catch {
+    return { ok: false, reason: isStale() ? 'superseded' : 'draft-storage-error' };
+  }
+  if (isStale()) return { ok: false, reason: 'superseded' };
+  if (draftRead.kind === 'missing') return { ok: false, reason: 'draft-missing' };
+  if (draftRead.kind === 'storage-error') return { ok: false, reason: 'draft-storage-error' };
+  if (draftRead.kind === 'invalid') {
+    if (draftRead.reason === 'user-mismatch') return { ok: false, reason: 'identity-mismatch' };
+    if (draftRead.reason === 'corrupted') return { ok: false, reason: 'draft-corrupt' };
+    return { ok: false, reason: 'invalid-draft' };
+  }
+
+  // Pure eligibility + fresh record creation. No draft or record is accepted
+  // from the caller, and completed+unresolved remains read-only.
+  const eligibility = checkOfflineWorkoutProvisioningEligibility({
+    optedIn: true,
+    serverUserId: startUserId,
+    ownerUserId: owner.userId,
+    draft: draftRead.document,
+    biometricsAvailable: true,
+  });
+  if (eligibility.status !== 'eligible') {
+    return { ok: false, reason: mapProvisioningDenial(eligibility.reason) };
+  }
+
+  const created = createOfflineWorkoutAuthorizationRecord({
+    userId: startUserId,
+    workoutId: eligibility.workoutId,
+    now: deps.now(),
+  });
+  if (!created.ok) return { ok: false, reason: mapProvisioningDenial(created.reason) };
+
+  // Re-check identity/epoch immediately before persistence.
+  if (isStale()) return { ok: false, reason: 'superseded' };
+
+  const writeDeps =
+    deps.prompt === undefined
+      ? { secureStore: deps.secureStore }
+      : { secureStore: deps.secureStore, prompt: deps.prompt };
+  const written = await writeProtectedAuthorizationRecord(writeDeps, created.record);
+  if (!written.ok) {
+    if (written.reason === 'auth-cancelled-or-rejected') {
+      return { ok: false, reason: 'write-auth-cancelled' };
+    }
+    if (written.reason === 'biometric-unavailable') {
+      return { ok: false, reason: 'write-biometric-unavailable' };
+    }
+    return { ok: false, reason: 'write-failed' };
+  }
+
+  // A session switch during the protected write must never report success.
+  if (isStale()) return { ok: false, reason: 'superseded' };
+
+  return { ok: true, workoutId: eligibility.workoutId, readOnly: eligibility.readOnly };
+}
+
 /**
  * Test-only reset for module-private registry state. Not exported from index barrels.
  * Keeps tests isolated without adding a public production reset API.
@@ -340,4 +554,6 @@ export async function clearOfflineWorkoutAuthorizationRecord(
 export function _resetOfflineWorkoutAuthorizationAdapterForTests(): void {
   authorizationGeneration = 0;
   unlockSequence = 0;
+  provisionSequence = 0;
+  provisionEpoch = 0;
 }
