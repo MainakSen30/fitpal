@@ -41,6 +41,17 @@ import {
   type WorkoutExercise,
 } from '../../src/lib/workout';
 import { createDefaultWorkoutMutationCoordinator } from '../../src/lib/workout-mutation-coordinator';
+import {
+  createWorkoutDraftStorage,
+  type WorkoutDraftOperation,
+} from '../../src/lib/workout-draft-storage';
+import {
+  describeRejectedOperations,
+  isServerConfirmedOutcome,
+  loadWorkoutDraftForProjection,
+  projectWorkoutDetail,
+  workoutDraftProjectionKeys,
+} from '../../src/lib/workout-draft-projection';
 import { useConnectivity } from '../../src/lib/connectivity';
 import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
 import { logbookKeys } from '../../src/lib/logbook';
@@ -59,6 +70,8 @@ export default function WorkoutScreen() {
     () => createDefaultWorkoutMutationCoordinator({ getConnectivity: () => connectivityRef.current }),
     [],
   );
+  // Shared read-only source for projecting the persisted draft onto the server query.
+  const draftStorage = React.useMemo(() => createWorkoutDraftStorage(), []);
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
   const [timezone] = useState(deviceTimezone);
@@ -80,10 +93,33 @@ export default function WorkoutScreen() {
   });
   const detail = detailQuery.data;
 
+  const draftQuery = useQuery({
+    queryKey: workoutDraftProjectionKeys.detail(userId, activeWorkout?.id ?? 'none'),
+    queryFn: () => {
+      if (!activeWorkout) throw new Error('Workout not loaded');
+      return loadWorkoutDraftForProjection({
+        userId,
+        workoutId: activeWorkout.id,
+        storage: draftStorage,
+      });
+    },
+    enabled: enabled && Boolean(activeWorkout),
+    staleTime: 0,
+  });
+  const projection = useMemo(
+    () => projectWorkoutDetail(detail ?? null, draftQuery.data ?? null),
+    [detail, draftQuery.data],
+  );
+  const displayedDetail = projection?.detail ?? null;
+  const rejectedOperations = projection?.rejectedOperations ?? [];
+  const projectionPending = enabled && Boolean(activeWorkout) && draftQuery.isPending;
+
   const refresh = useCallback(async () => {
     await workoutsQuery.refetch();
-    if (activeWorkout) await detailQuery.refetch();
-  }, [workoutsQuery.refetch, detailQuery.refetch, activeWorkout]);
+    if (activeWorkout) {
+      await Promise.all([detailQuery.refetch(), draftQuery.refetch()]);
+    }
+  }, [workoutsQuery.refetch, detailQuery.refetch, draftQuery.refetch, activeWorkout]);
 
   const setMutation = useMutation({
     mutationFn: async (variables: {
@@ -92,25 +128,24 @@ export default function WorkoutScreen() {
       exerciseName?: string;
       setNumber?: number;
     }) => {
-      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
+      if (!activeWorkout || !displayedDetail) throw new Error('Workout not loaded');
       const outcome = await coordinator.mutate({
         type: 'update-set',
         workoutId: activeWorkout.id,
         setId: variables.setId,
         completed: variables.completed,
-        snapshot: { workout: detail.workout, exercises: detail.exercises },
+        snapshot: { workout: displayedDetail.workout, exercises: displayedDetail.exercises },
       });
       if (outcome.kind === 'rejected') throw outcome;
       return outcome;
     },
     onSuccess: (outcome, variables) => {
-      if (activeWorkout) {
+      // Only server-confirmed outcomes may enter the server query cache.
+      if (activeWorkout && isServerConfirmedOutcome(outcome)) {
         queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
           prev ? { ...prev, workout: outcome.snapshot.workout, exercises: outcome.snapshot.exercises } : prev,
         );
-        if (outcome.kind === 'server-confirmed') {
-          void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
-        }
+        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
       }
       if (
         shouldStartRestTimerAfterSetMutation({
@@ -125,6 +160,10 @@ export default function WorkoutScreen() {
         });
       }
     },
+    onSettled: () => {
+      // Every outcome changes the persisted draft (pending, rejected or confirmed).
+      void queryClient.invalidateQueries({ queryKey: workoutDraftProjectionKeys.all(userId) });
+    },
     onError: (error) => {
       const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
         ? (error as { reason?: unknown })
@@ -136,7 +175,7 @@ export default function WorkoutScreen() {
 
   const addSetMutation = useMutation({
     mutationFn: async (exercise: WorkoutExercise) => {
-      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
+      if (!activeWorkout || !displayedDetail) throw new Error('Workout not loaded');
       const last = exercise.sets[exercise.sets.length - 1];
       const outcome = await coordinator.mutate({
         type: 'add-set',
@@ -144,20 +183,21 @@ export default function WorkoutScreen() {
         workoutExerciseId: exercise.id,
         ...(last?.reps != null ? { reps: last.reps } : {}),
         ...(last?.weightKg != null ? { weightKg: Number(last.weightKg) } : {}),
-        snapshot: { workout: detail.workout, exercises: detail.exercises },
+        snapshot: { workout: displayedDetail.workout, exercises: displayedDetail.exercises },
       });
       if (outcome.kind === 'rejected') throw outcome;
       return outcome;
     },
     onSuccess: (outcome) => {
-      if (activeWorkout) {
+      if (activeWorkout && isServerConfirmedOutcome(outcome)) {
         queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
           prev ? { ...prev, workout: outcome.snapshot.workout, exercises: outcome.snapshot.exercises } : prev,
         );
-        if (outcome.kind === 'server-confirmed') {
-          void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
-        }
+        void queryClient.invalidateQueries({ queryKey: workoutKeys.detail(userId, activeWorkout.id) });
       }
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: workoutDraftProjectionKeys.all(userId) });
     },
     onError: (error) => {
       const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
@@ -170,16 +210,24 @@ export default function WorkoutScreen() {
 
   const completeMutation = useMutation({
     mutationFn: async () => {
-      if (!activeWorkout || !detail) throw new Error('Workout not loaded');
+      if (!activeWorkout || !displayedDetail) throw new Error('Workout not loaded');
       const outcome = await coordinator.mutate({
         type: 'complete-workout',
         workoutId: activeWorkout.id,
-        snapshot: { workout: detail.workout, exercises: detail.exercises },
+        snapshot: { workout: displayedDetail.workout, exercises: displayedDetail.exercises },
       });
       if (outcome.kind === 'rejected') throw outcome;
       return outcome;
     },
     onSuccess: async (outcome) => {
+      // Only a server-confirmed completion may leave the screen or refresh server caches.
+      if (!isServerConfirmedOutcome(outcome)) {
+        Alert.alert(
+          'Workout saved on this device',
+          'FitPal could not confirm this workout with the server. Your progress is saved locally and nothing is marked finished on the server.',
+        );
+        return;
+      }
       restTimer.skip();
       if (activeWorkout) {
         queryClient.setQueryData(workoutKeys.detail(userId, activeWorkout.id), (prev: WorkoutDetail | undefined) =>
@@ -193,6 +241,9 @@ export default function WorkoutScreen() {
         queryClient.invalidateQueries({ queryKey: logbookKeys.all(userId) }),
       ]);
       router.replace('/(tabs)');
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: workoutDraftProjectionKeys.all(userId) });
     },
     onError: (error) => {
       const rejected = typeof error === 'object' && error !== null && 'kind' in error && (error as { kind?: unknown }).kind === 'rejected'
@@ -226,7 +277,7 @@ export default function WorkoutScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
-            refreshing={workoutsQuery.isFetching || detailQuery.isFetching}
+            refreshing={workoutsQuery.isFetching || detailQuery.isFetching || draftQuery.isFetching}
             onRefresh={() => void refresh()}
             tintColor={brand.cream300}
           />
@@ -267,36 +318,39 @@ export default function WorkoutScreen() {
               onAction={() => router.push('/(tabs)/routines')}
             />
           </DashboardCard>
-        ) : detailQuery.isPending ? (
+        ) : detailQuery.isPending || projectionPending ? (
           <View style={styles.stack}>
             <DashboardSkeleton height={92} />
             <DashboardSkeleton height={180} />
           </View>
-        ) : detailFailed ? (
+        ) : detailFailed && !displayedDetail ? (
           <DashboardCard>
             <DashboardErrorState
               message={dashboardErrorMessage(detailQuery.error)}
               onRetry={() => void detailQuery.refetch()}
             />
           </DashboardCard>
-        ) : detail ? (
-          <WorkoutLog
-            exercises={detail.exercises}
-            busyWithSets={busyWithSets}
-            completing={completeMutation.isPending}
-            pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
-            pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
-            onToggleSet={(setId, completed, context) =>
-              setMutation.mutate({
-                setId,
-                completed,
-                ...(context?.exerciseName ? { exerciseName: context.exerciseName } : {}),
-                ...(typeof context?.setNumber === 'number' ? { setNumber: context.setNumber } : {}),
-              })
-            }
-            onAddSet={(exercise) => addSetMutation.mutate(exercise)}
-            onFinish={confirmComplete}
-          />
+        ) : displayedDetail ? (
+          <>
+            <RejectedOperationsNotice operations={rejectedOperations} />
+            <WorkoutLog
+              exercises={displayedDetail.exercises}
+              busyWithSets={busyWithSets}
+              completing={completeMutation.isPending}
+              pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
+              pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
+              onToggleSet={(setId, completed, context) =>
+                setMutation.mutate({
+                  setId,
+                  completed,
+                  ...(context?.exerciseName ? { exerciseName: context.exerciseName } : {}),
+                  ...(typeof context?.setNumber === 'number' ? { setNumber: context.setNumber } : {}),
+                })
+              }
+              onAddSet={(exercise) => addSetMutation.mutate(exercise)}
+              onFinish={confirmComplete}
+            />
+          </>
         ) : null}
 
         <View style={styles.bottomSpacer} />
@@ -425,6 +479,25 @@ function WorkoutLog({
   );
 }
 
+function RejectedOperationsNotice({ operations }: { operations: WorkoutDraftOperation[] }) {
+  if (operations.length === 0) return null;
+  const descriptions = describeRejectedOperations(operations);
+  const multiple = operations.length > 1;
+  return (
+    <DashboardCard style={styles.rejectionCard}>
+      <Text accessibilityRole="alert" style={styles.rejectionTitle}>
+        {multiple ? 'Server rejected saved changes' : 'Server rejected a saved change'}
+      </Text>
+      <Text style={styles.rejectionBody}>
+        {descriptions.join(', ')} {multiple ? 'were' : 'was'} rejected by the server.{' '}
+        {multiple ? 'They are' : 'It is'} still stored on this device and{' '}
+        {multiple ? 'have' : 'has'} not been applied successfully. This workout is paused until the
+        issue is resolved.
+      </Text>
+    </DashboardCard>
+  );
+}
+
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
@@ -531,6 +604,20 @@ const styles = StyleSheet.create({
   addSet: {
     minHeight: 44,
     marginTop: spacing.sm,
+  },
+  rejectionCard: {
+    gap: spacing.sm,
+    borderColor: brand.clay,
+  },
+  rejectionTitle: {
+    color: brand.clay,
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  rejectionBody: {
+    color: brand.cream300,
+    fontSize: 13,
+    lineHeight: 20,
   },
   bottomSpacer: {
     height: 120,
