@@ -362,6 +362,41 @@ describe('offline route isolation from the server session', () => {
     expect(source).toContain('superseded:');
   });
 
+  it('keeps offline recovery as a direct SessionGate render, not an Expo Router route', async () => {
+    const gate = await Bun.file(
+      `${import.meta.dir}/../components/SessionGate.tsx`,
+    ).text();
+    const layout = await Bun.file(`${import.meta.dir}/../../app/_layout.tsx`).text();
+    const route = Bun.file(`${import.meta.dir}/../../app/offline-workout.tsx`);
+
+    // Direct render behind the network-only gate; no navigator route.
+    expect(gate).toMatch(/import \{ OfflineWorkoutScreen \} from ['"]\.\/offline\/OfflineWorkoutScreen['"]/);
+    expect(gate).toContain('if (canEnterOfflineRecovery(state)) {');
+    expect(gate).toContain('return <OfflineWorkoutScreen onRetry={retry} />;');
+    expect(gate).not.toContain("router.push('/offline-workout')");
+    expect(gate).not.toContain("router.replace('/offline-workout')");
+    expect(gate).not.toContain("Redirect href=\"/offline-workout\"");
+
+    // Not registered as an Expo Router screen and no route file exists.
+    expect(layout).not.toContain('name="offline-workout"');
+    expect(layout).not.toContain('offline-workout');
+    expect(await route.exists()).toBe(false);
+
+    // The predicate stays network-only (exhaustive non-network states).
+    const denied = [
+      { status: 'error', errorReason: 'server' },
+      { status: 'error', errorReason: 'storage-read' },
+      { status: 'error', errorReason: 'cleanup' },
+      { status: 'error' },
+      { status: 'loading' },
+      { status: 'unauthenticated' },
+      { status: 'authenticated' },
+      { status: 'authenticated', errorReason: 'network' },
+    ] as const;
+    for (const state of denied) expect(canEnterOfflineRecovery(state)).toBe(false);
+    expect(canEnterOfflineRecovery({ status: 'error', errorReason: 'network' })).toBe(true);
+  });
+
   it('exposes no way to seed an authenticated state or capability from outside', () => {
     const { session } = harness();
     expect(Object.keys(session).sort()).toEqual([

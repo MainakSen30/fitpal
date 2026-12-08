@@ -39,7 +39,6 @@ export default function RootLayout() {
           <Stack.Screen name="profile/diet" />
           <Stack.Screen name="profile/preferences" />
           <Stack.Screen name="profile/security" />
-          <Stack.Screen name="offline-workout" />
         </Stack>
       </SessionGate>
     </QueryClientProvider>
