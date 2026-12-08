@@ -12,6 +12,8 @@ import {
 } from './workout-draft-storage';
 import { readLocalDraftOwnerForOfflineScope, resolveLocalDraftAccess } from './workout-draft-owner';
 import type { WorkoutDraftOwnerStorageLike } from './workout-draft-owner';
+import type { OfflineWorkoutAuthorizationCapability } from './offline-workout-authorization';
+import { isValidOfflineWorkoutAuthorizationCapability } from './offline-workout-authorization-storage';
 import type { Workout, WorkoutExercise, WorkoutSet } from './workout';
 
 export type WorkoutDraftSnapshot = { workout: Workout; exercises: WorkoutExercise[] };
@@ -70,7 +72,17 @@ export type WorkoutMutationCoordinatorDeps = {
   getServerUserId: () => string | null | undefined;
   /** True only when the session is server-authenticated. */
   isServerAuthenticated: () => boolean;
+  /**
+   * Current in-memory restricted capability, if the caller is in offline
+   * recovery. Never persisted. Absent/expired/invalidated capabilities cannot
+   * authorize a mutation; restricted mode is read-only in this phase.
+   */
+  getRestrictedCapability?: () => OfflineWorkoutAuthorizationCapability | null;
 };
+
+export type RestrictedDraftReadOutcome =
+  | { kind: 'ok'; document: WorkoutDraftDocument }
+  | { kind: 'rejected'; reason: string };
 
 type QueueState = { tail: Promise<void> };
 const userTails = new Map<string, QueueState>();
@@ -275,23 +287,97 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
   // In-memory send lock per user: prevents concurrent direct API attempts.
   const sendingUsers = new Set<string>();
 
-  async function resolveOwnerForLocalPersist(): Promise<
+  async function resolveAuthenticatedOwner(): Promise<
     | { ok: true; userId: string }
-    | { ok: false; reason: string }
+    | { ok: false; reason: string; notServerAuthenticated?: boolean }
   > {
-    // Prefer server-resolved identity when authenticated.
     const serverUserId = deps.getServerUserId();
-    if (deps.isServerAuthenticated() && typeof serverUserId === 'string' && serverUserId.length > 0) {
-      const access = await resolveLocalDraftAccess(serverUserId, deps.ownerStore);
-      if (access.kind === 'allowed') return { ok: true, userId: serverUserId };
-      // Missing/corrupt owner or a different account: fail closed, leave the draft untouched.
-      return { ok: false, reason: access.kind === 'owner-mismatch' ? 'owner-mismatch' : 'no-owner' };
+    if (!deps.isServerAuthenticated() || typeof serverUserId !== 'string' || serverUserId.length === 0) {
+      return { ok: false, reason: 'not-server-authenticated', notServerAuthenticated: true };
     }
+    const access = await resolveLocalDraftAccess(serverUserId, deps.ownerStore);
+    if (access.kind === 'allowed') return { ok: true, userId: serverUserId };
+    // Missing/corrupt owner or a different account: fail closed, leave the draft untouched.
+    return { ok: false, reason: access.kind === 'owner-mismatch' ? 'owner-mismatch' : 'no-owner' };
+  }
 
-    // Not server-authenticated: may use restricted local owner only for local draft scope.
-    const localOwner = await readLocalDraftOwnerForOfflineScope(deps.ownerStore);
-    if (localOwner) return { ok: true, userId: localOwner };
-    return { ok: false, reason: 'no-owner' };
+  type RestrictedAccess =
+    | { ok: true; userId: string; capability: OfflineWorkoutAuthorizationCapability }
+    | { ok: false; reason: string };
+
+  /**
+   * Binds the in-memory capability to the actual local owner and requested
+   * workout. Callers never supply a user id; the owner record is the scope.
+   */
+  async function authorizeRestrictedAccess(workoutId: string): Promise<RestrictedAccess> {
+    const userId = await readLocalDraftOwnerForOfflineScope(deps.ownerStore);
+    if (!userId) return { ok: false, reason: 'no-owner' };
+    const capability = deps.getRestrictedCapability?.() ?? null;
+    if (!capability) return { ok: false, reason: 'offline-authorization-required' };
+    if (!isValidOfflineWorkoutAuthorizationCapability(capability, { now: deps.now(), userId, workoutId })) {
+      return { ok: false, reason: 'offline-authorization-invalid' };
+    }
+    return { ok: true, userId, capability };
+  }
+
+  /** Re-check after an async read so lock/invalidation/expiry mid-read fails closed. */
+  async function restrictedAccessStillValid(
+    access: { userId: string; capability: OfflineWorkoutAuthorizationCapability },
+    workoutId: string,
+  ): Promise<boolean> {
+    const ownerNow = await readLocalDraftOwnerForOfflineScope(deps.ownerStore);
+    if (ownerNow !== access.userId) return false;
+    return isValidOfflineWorkoutAuthorizationCapability(access.capability, {
+      now: deps.now(),
+      userId: access.userId,
+      workoutId,
+    });
+  }
+
+  async function readDraftForUser(
+    userId: string,
+    workoutId: string,
+  ): Promise<RestrictedDraftReadOutcome> {
+    const read = await deps.storage.read(userId);
+    if (read.kind === 'storage-error') return { kind: 'rejected', reason: 'storage-read-error' };
+    if (read.kind === 'missing') return { kind: 'rejected', reason: 'draft-missing' };
+    if (read.kind === 'invalid') return { kind: 'rejected', reason: `invalid-draft:${read.reason}` };
+    if (read.document.userId !== userId) return { kind: 'rejected', reason: 'owner-mismatch' };
+    const snapshot = read.document.workoutSnapshot;
+    if (!snapshot || snapshot.workout.id !== workoutId) {
+      return { kind: 'rejected', reason: 'workout-mismatch' };
+    }
+    return { kind: 'ok', document: read.document };
+  }
+
+  /**
+   * Restricted recovery is read-only in this phase: a valid capability may read,
+   * but never create, update or enqueue a draft mutation, and never touches the API.
+   */
+  async function rejectRestrictedMutation(input: WorkoutMutationInput): Promise<WorkoutMutationOutcome> {
+    const access = await authorizeRestrictedAccess(input.workoutId);
+    if (!access.ok) return { kind: 'rejected', reason: access.reason };
+    const stored = await readDraftForUser(access.userId, input.workoutId);
+    if (stored.kind !== 'ok') return { kind: 'rejected', reason: stored.reason };
+    if (!(await restrictedAccessStillValid(access, input.workoutId))) {
+      return { kind: 'rejected', reason: 'offline-authorization-invalid' };
+    }
+    return { kind: 'rejected', reason: 'restricted-read-only' };
+  }
+
+  /**
+   * Minimum restricted read: the persisted draft for the local owner, bound to
+   * the requested workout and revalidated after the async storage read.
+   */
+  async function readRestrictedDraft(input: { workoutId: string }): Promise<RestrictedDraftReadOutcome> {
+    const access = await authorizeRestrictedAccess(input.workoutId);
+    if (!access.ok) return { kind: 'rejected', reason: access.reason };
+    const stored = await readDraftForUser(access.userId, input.workoutId);
+    if (stored.kind !== 'ok') return stored;
+    if (!(await restrictedAccessStillValid(access, input.workoutId))) {
+      return { kind: 'rejected', reason: 'offline-authorization-invalid' };
+    }
+    return stored;
   }
 
   async function canAttemptServer(userId: string): Promise<boolean> {
@@ -305,8 +391,13 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
   }
 
   async function mutate(input: WorkoutMutationInput): Promise<WorkoutMutationOutcome> {
-    const owner = await resolveOwnerForLocalPersist();
-    if (!owner.ok) return { kind: 'rejected', reason: owner.reason };
+    const owner = await resolveAuthenticatedOwner();
+    if (!owner.ok) {
+      // No server session: this is restricted/ambiguous local access. Even a
+      // valid capability is read-only here, so no draft write or API work starts.
+      if (owner.notServerAuthenticated) return rejectRestrictedMutation(input);
+      return { kind: 'rejected', reason: owner.reason };
+    }
     const userId = owner.userId;
 
     return enqueueUser(userId, async () => {
@@ -415,7 +506,7 @@ export function createWorkoutMutationCoordinator(deps: WorkoutMutationCoordinato
     });
   }
 
-  return { mutate };
+  return { mutate, readRestrictedDraft };
 }
 
 async function markOperationState(

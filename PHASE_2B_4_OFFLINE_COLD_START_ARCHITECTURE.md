@@ -33,6 +33,7 @@ Where platform documentation could not settle a behavior, it is marked `[U]` rat
 | v4 | 2026-12-08 | 2B.4.3.2 hardening: one zero-argument production entry (`enableOfflineWorkoutAuthorization`), module-private DI workflow and dependency types, production wiring isolated in a non-caller-controlled module, module-private FIFO queue serializing protected writes and clears with in-queue staleness/identity rechecks, newest-attempt-wins ordering, typed clear failure with immediate in-memory invalidation, export-boundary and deferred-promise race tests. Documented provisioning-sequence / authorization-generation / queue-order distinction and the unchanged durable-revocation limitation. |
 | v5 | 2026-12-08 | 2B.4.4 implementation notes: network-only restricted offline gate view, dedicated `app/offline-workout.tsx` route shell, zero-argument production unlock entry, in-memory capability controller with generation-based late-result rejection, immediate `inactive`/`background` re-lock, no session/token mutation, M1 stale-record caveat carried into route authorization, and the remaining coordinator/container/revocation/device gates. |
 | v6 | 2026-12-08 | 2B.4.4.2 route-boundary remediation: removed the unused/ungated `offline-workout` Expo Router route and Stack registration. Offline recovery is rendered only by `SessionGate` on the exact `error(network)` session state; no independently registered Expo Router route exists. Added regression coverage for the boundary. |
+| v7 | 2026-12-08 | 2B.4.5 coordinator-level local authorization enforcement: `mutate()` no longer accepts the local owner record as authorization. Server-authenticated operations keep the existing queue and send rules; the no-session path requires a live in-memory capability bound to the owner and workout, exposes only `readRestrictedDraft`, and rejects every mutation without persisting, queuing or calling the API. Added capability/expiry/invalidation/race/API-isolation tests. |
 ---
 
 ## 0. Preflight
@@ -99,7 +100,7 @@ This revision recommends a **restricted, opt-in, opt-out-able, device-bound offl
 | 1 | Offline record key must be **fixed**, not user-scoped. | `[P]` design fix, derived from `[C]` cold-start identity unavailability |
 | 2 | `requireAuthentication: true` maps to iOS `biometryCurrentSet` (biometric-only) and Android `setUserAuthenticationRequired(true)`; **device-credential fallback is not provided by this API**. | `[D]` |
 | 3 | A separate `LocalAuthentication.authenticateAsync()` success does **not** authorize a protected SecureStore read; the protected read prompts on its own. | `[D]` |
-| 4 | The coordinator's `resolveOwnerForLocalPersist()` allows owner-only local mutation when `isServerAuthenticated()` is false; the test suite asserts this. | `[C]` |
+| 4 | The coordinator's `resolveOwnerForLocalPersist()` allows owner-only local mutation when `isServerAuthenticated()` is false; the test suite asserts this. | `[C]` — closed at coordinator level in 2B.4.5 |
 | 5 | Seven-day expiry is a **product policy**, not a security guarantee; a local wall clock is mutable. | `[P]` + `[U]` |
 | 6 | Completed-with-unresolved-operations must be recoverable **read-only**, not as a mutable active workout; the authority table in v1 contradicted `recoverableDraftWorkout()`. | `[C]` inconsistency, `[P]` policy |
 | 7 | Deleting a `requireAuthentication` item may require authentication (notably Android "all operations"); logout cannot assume silent deletion. | `[D]` + `[U]` |
@@ -157,14 +158,14 @@ This revision recommends a **restricted, opt-in, opt-out-able, device-bound offl
 
 ### 2.6 Mutation coordinator and the verified authority gap
 
-- `resolveOwnerForLocalPersist()` (`:278-295`): if server-authenticated, requires a matching owner; **if not server-authenticated, it accepts `readLocalDraftOwnerForOfflineScope()` as local scope.** `[C]`
+- `resolveOwnerForLocalPersist()` (`:278-295`): if server-authenticated, requires a matching owner; **if not server-authenticated, it accepts `readLocalDraftOwnerForOfflineScope()` as local scope.** `[C]` *Superseded in 2B.4.5 by `resolveAuthenticatedOwner()`: the owner-only local-persist branch is gone.*
 - `canAttemptServer(userId)` (`:297-304`) requires `isServerAuthenticated()`, `getServerUserId() === userId`, and an `allowed` owner match. `[C]`
 - `canSendNow` also requires `connectivity === 'online'` (`:398-403`). `[C]`
 - `createDefaultWorkoutMutationCoordinator` derives auth from `status === 'authenticated' && !!user?.id` (`:643-680`). `[C]`
 - `hasBlockingOps` treats any recorded operation as blocking a direct send (`:239-242`). `[C]`
-- **The test suite explicitly asserts the gap:** *"local owner can persist offline but cannot authorize server send"* (`workout-mutation-coordinator.test.ts:251-267`), and *"missing owner rejects safely"* (`:268-280`). `[C]`
+- **The test suite asserted the gap:** *"local owner can persist offline but cannot authorize server send"* (`workout-mutation-coordinator.test.ts:251-267`), and *"missing owner rejects safely"* (`:268-280`). `[C]` *The first test is now *"local owner alone cannot persist a mutation without restricted authorization"* and asserts rejection plus an untouched draft.*
 
-**Conclusion (Finding 3):** If the restricted cold-start UI calls the coordinator while `isServerAuthenticated()` is false, the owner record alone is sufficient to persist draft mutations. Today the coordinator is unreachable offline because the screen is gated, so this is latent, not exploitable. Exposing the restricted screen without a coordinator-bound authorization check would turn it into a real vulnerability. `[C]`
+**Conclusion (Finding 3):** If the restricted cold-start UI calls the coordinator while `isServerAuthenticated()` is false, the owner record alone is sufficient to persist draft mutations. Today the coordinator is unreachable offline because the screen is gated, so this is latent, not exploitable. Exposing the restricted screen without a coordinator-bound authorization check would turn it into a real vulnerability. `[C]` **Closed at coordinator level in 2B.4.5:** without a server session the coordinator now requires a live in-memory capability for the resolved owner and workout, permits only the restricted read, and rejects every mutation before any write, queue insertion or API call.
 
 ### 2.7 Logout (`logout.ts`, `profileLogout.ts`)
 
@@ -779,7 +780,7 @@ Do not invent a secure monotonic solution. None is available with current depend
 - Cold start offline never sets `authenticated` or `user`.
 - No API request in restricted mode (instrument axios in tests).
 - No replay in restricted mode.
-- Owner-only local mutation impossible during restricted recovery.
+- Owner-only local mutation impossible during restricted recovery. Coordinator-enforced in 2B.4.5.
 - Non-owner cannot recover.
 - Corrupt/missing state fails closed without deletion.
 - Completed drafts are read-only.
@@ -834,14 +835,21 @@ Do not invent a secure monotonic solution. None is available with current depend
 - **Risks:** physical `AppState`/biometric-prompt interplay is unverified; a protected record can survive a failed or superseded provisioning attempt (M1); durable revocation is still absent.
 - **Rollback:** remove the `SessionGate` direct-render view and zero-argument unlock entry; the provisioning path and normal gate are unchanged. (No standalone route to remove after 2B.4.4.2.)
 
-### 2B.4.5 — Coordinator-level local authorization enforcement
+### 2B.4.5 — Coordinator-level local authorization enforcement (implemented)
 
-- **Scope:** add capability to coordinator deps; validate at `resolveOwnerForLocalPersist`; reject completed mutability; preserve server path.
-- **Files:** `workout-mutation-coordinator.ts`, tests.
-- **Tests:** owner-only rejected; forged/expired/wrong-workout rejected; valid offline persists; no API; server path unchanged.
-- **Acceptance:** no owner-only mutation path in restricted mode.
-- **Risks:** security-critical; land with tests first.
-- **Rollback:** remove deps branch; keep the default `null` capability (deny).
+- **Scope:** coordinator-level capability validation for restricted local access; an owner record alone no longer authorizes a mutation. No new routes, screens, dependencies or capability issuance.
+- **Files:** `src/lib/workout-mutation-coordinator.ts`, `src/lib/workout-mutation-coordinator.test.ts` (owner-only test updated), new `src/lib/workout-mutation-coordinator-restricted.test.ts`.
+- **Boundary:** `mutate()` resolves identity in two mutually exclusive ways. Server path: `status === 'authenticated'` with a non-empty user id plus an `allowed` local-owner match; the existing per-user queue, persistence-before-network ordering and direct-send rules then run unchanged. Restricted path: no server session, so caller-supplied identity is never used. The local owner record is the scope, and the in-memory capability from `getRestrictedCapability()` must pass `isValidOfflineWorkoutAuthorizationCapability()` for that owner and the requested workout at the point of use (generation, expiry, user and workout binding).
+- **Restricted reads:** `readRestrictedDraft({ workoutId })` is the only restricted read. It reads under the owner-resolved user key, verifies `document.userId`, requires `workoutSnapshot.workout.id === workoutId`, and revalidates the capability after the async read. Missing/corrupt/storage-error/mismatch fail closed, and the caller cannot supply a user id.
+- **Restricted mutations:** every supported mutation (`update-set`, `add-set`, `complete-workout`) is rejected in restricted mode. The coordinator validates the capability and bound draft first so denials are typed; a valid capability yields `restricted-read-only`. No storage write, queue insertion, replay or API call happens on any restricted path, so completed drafts are not mutable offline.
+- **Absent/ambiguous:** missing capability (`offline-authorization-required`); invalidated/expired/wrong-user/wrong-workout capability (`offline-authorization-invalid`); owner mismatch, missing/corrupt draft, and `authenticated` without a user id all fail closed.
+- **Concurrency:** restricted access is validated before and after the async draft read, so lock/background invalidation, expiry, owner change or a newer unlock mid-read fails closed. Restricted reads are not enqueued because they perform no writes; the authenticated per-user queue and its semantics are untouched.
+- **API/session isolation:** restricted paths never call the API, `session.establish()`, token storage, replay or reconciliation; capability objects stay in memory and are never persisted or serialized.
+- **Tests:** new `workout-mutation-coordinator-restricted.test.ts` (19 tests): valid restricted read; no capability; wrong workout; expired; invalidated; wrong user; stored-draft workout mismatch; missing draft; foreign draft unreachable through a supplied workout id; all three mutation types rejected without draft or API changes; missing draft; wrong-workout mutation; unauthenticated mutation without capability; mid-read invalidation, expiry, owner change, and stale capability after a newer unlock; authenticated persistence-before-network and capability-ignored-when-authenticated.
+- **Acceptance:** no owner-only mutation path; restricted access requires a currently valid capability bound to the resolved owner and workout; restricted mutations never persist or call the API; authenticated behavior unchanged.
+- **Not implemented here:** restricted container/completed read-only UI (2B.4.6), production UI wiring of the capability getter (the seam exists and defaults to deny), logout/durable revocation (2B.4.7), physical-device validation (2B.4.8), replay/sync.
+- **Risks:** restricted reads take no per-user lock, so they can return the last complete persisted document while an authenticated write is in flight; capability validation is application-level, not a same-runtime sandbox; M1 and non-durable revocation remain.
+- **Rollback:** remove the restricted branch, `readRestrictedDraft` and the `getRestrictedCapability` dep; the authenticated path and default deny remain.
 
 ### 2B.4.6 — Restricted container and completed read-only behavior
 
@@ -903,7 +911,7 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 - **2B.4.3 revocation is not durable.** If protected deletion fails, a surviving record can be re-read after restart; see §9.3.1 for the proposed epoch/tombstone contract. `[P]` + `[D]`
 - **M1 stale-record persistence (carried into 2B.4.4).** An older provisioning write can land, then a newer attempt can fail; the older attempt returns `superseded` while its protected record remains. Route access never relies on provisioning results and always performs the real protected unlock, but copy or logic must not infer "no record" from a failed/superseded attempt. `[P]`
 - **Restricted-route isolation is application-level.** It keeps tabs and API screens unmounted for this code path; it is not a sandbox against arbitrary same-runtime code. `[P]`
-- **Coordinator enforcement is not implemented yet.** The route shell renders no mutation controls and grants no mutation authority, but the coordinator-level capability check is still 2B.4.5. `[P]`
+- **Coordinator enforcement is implemented (2B.4.5) but not wired into a restricted UI.** The coordinator rejects restricted mutations and requires a valid capability for restricted reads, and `createDefaultWorkoutMutationCoordinator` omits `getRestrictedCapability`, so its restricted branch fails closed (`offline-authorization-required`) until the 2B.4.6 container passes the in-memory capability. Owner-only mutation is no longer possible. `[P]`
 - **Full container/read-only UI is not implemented.** 2B.4.4 shows only the unlock/locked shell; completed-draft read-only rendering is 2B.4.6. `[P]`
 - **Physical lifecycle behavior is unverified.** Whether an OS biometric sheet emits `inactive` and how resume behaves must be validated on iOS/Android; tests cover the controller contract only. `[U]`
 - **Draft is plaintext in AsyncStorage.** Encryption is a separate decision. `[C]` + `[O]`
@@ -921,7 +929,7 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 Phase 2C must not begin until all hold:
 
 1. Offline authorization is independently implemented and validated, or explicitly dropped (Option D).
-2. No owner-only local mutation path can bypass the coordinator capability. `[C]` gap closed and tested.
+2. No owner-only local mutation path can bypass the coordinator capability. `[C]` Coordinator-level gap closed and tested in 2B.4.5; end-to-end restricted UI wiring and device validation remain.
 3. API requests and replay are impossible in restricted mode, proven by tests.
 4. Account isolation passes tests.
 5. Logout and stale-unlock race tests pass; a protected record is unusable after logout.
@@ -944,7 +952,7 @@ Do not implement Phase 2C.
 | Token may remain in memory during error state; axios attaches it | `[C]` |
 | Draft is user-scoped, validated, recoverable | `[C]` |
 | `recoverableDraftWorkout` returns completed-with-any-ops | `[C]` |
-| Coordinator allows owner-only local persistence when unauthenticated | `[C]` (test `:251`) |
+| Coordinator allows owner-only local persistence when unauthenticated | `[C]` (test `:251`; rejected since 2B.4.5) |
 | Logout clears only Rest Timer | `[C]` |
 | SecureStore `requireAuthentication` = iOS `biometryCurrentSet`, Android user-auth-required | `[D]` |
 | Protected read prompts; prompt rejection is an auth outcome | `[D]` |

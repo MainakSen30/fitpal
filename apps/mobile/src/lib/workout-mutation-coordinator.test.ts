@@ -248,8 +248,8 @@ describe('workout mutation coordinator', () => {
     if (read.kind === 'ok') expect(read.document.pendingOperations).toHaveLength(1);
   });
 
-  it('local owner can persist offline but cannot authorize server send', async () => {
-    const { deps, api } = makeDeps({
+  it('local owner alone cannot persist a mutation without restricted authorization', async () => {
+    const { deps, api, storage } = makeDeps({
       getConnectivity: () => 'online',
       getServerUserId: () => null,
       isServerAuthenticated: () => false,
@@ -261,8 +261,11 @@ describe('workout mutation coordinator', () => {
     });
     const c = createWorkoutMutationCoordinator(deps);
     const res = await c.mutate({ type: 'update-set', workoutId: workout().id, setId: exercise().sets[0].id, completed: true, snapshot: snapshot() });
-    expect(res.kind).toBe('persisted-pending');
+    expect(res.kind).toBe('rejected');
+    if (res.kind === 'rejected') expect(res.reason).toBe('offline-authorization-required');
     expect((api.updateWorkoutSet as ReturnType<typeof mock>).mock.calls.length).toBe(0);
+    // Owner scope alone is not authorization and must not create a draft.
+    expect((await storage.read('user-1')).kind).toBe('missing');
   });
 
   it('missing owner rejects safely', async () => {
