@@ -34,6 +34,7 @@ Where platform documentation could not settle a behavior, it is marked `[U]` rat
 | v5 | 2026-12-08 | 2B.4.4 implementation notes: network-only restricted offline gate view, dedicated `app/offline-workout.tsx` route shell, zero-argument production unlock entry, in-memory capability controller with generation-based late-result rejection, immediate `inactive`/`background` re-lock, no session/token mutation, M1 stale-record caveat carried into route authorization, and the remaining coordinator/container/revocation/device gates. |
 | v6 | 2026-12-08 | 2B.4.4.2 route-boundary remediation: removed the unused/ungated `offline-workout` Expo Router route and Stack registration. Offline recovery is rendered only by `SessionGate` on the exact `error(network)` session state; no independently registered Expo Router route exists. Added regression coverage for the boundary. |
 | v7 | 2026-12-08 | 2B.4.5 coordinator-level local authorization enforcement: `mutate()` no longer accepts the local owner record as authorization. Server-authenticated operations keep the existing queue and send rules; the no-session path requires a live in-memory capability bound to the owner and workout, exposes only `readRestrictedDraft`, and rejects every mutation without persisting, queuing or calling the API. Added capability/expiry/invalidation/race/API-isolation tests. |
+| v8 | 2026-12-08 | 2B.4.6 restricted offline container/read-only UI: `OfflineWorkoutScreen` wires the live recovery-session capability into a coordinator `getRestrictedCapability` provider (null when not unlocked), reads only through `readRestrictedDraft`, renders persisted workout snapshot read-only, and clears on lock/background/unmount/stale read. No mutation controls, no API/session/replay. |
 ---
 
 ## 0. Preflight
@@ -851,14 +852,18 @@ Do not invent a secure monotonic solution. None is available with current depend
 - **Risks:** restricted reads take no per-user lock, so they can return the last complete persisted document while an authenticated write is in flight; capability validation is application-level, not a same-runtime sandbox; M1 and non-durable revocation remain.
 - **Rollback:** remove the restricted branch, `readRestrictedDraft` and the `getRestrictedCapability` dep; the authenticated path and default deny remain.
 
-### 2B.4.6 — Restricted container and completed read-only behavior
+### 2B.4.6 — Restricted container and completed read-only behavior (implemented)
 
-- **Scope:** reuse presentation; local draft reads via the offline loader; read-only for `completed`.
-- **Files:** `app/offline-workout.tsx`, extraction from `workout.tsx`.
-- **Tests:** completed read-only; corrupt/missing; no server query.
-- **Acceptance:** pixel-identical presentation; no mutations on completed.
-- **Risks:** accidental query mount.
-- **Rollback:** revert container.
+- **Scope:** restricted read-only container in `OfflineWorkoutScreen`, wired to the live recovery capability and coordinator restricted read. No new route, no mutations, no replay/sync.
+- **Files:** `src/components/offline/OfflineWorkoutScreen.tsx`, `src/lib/offline-recovery-read.ts` (+ test), doc.
+- **Capability handoff/lifecycle:** the screen owns the existing `createOfflineRecoverySession()` controller. It constructs a local read-only coordinator whose `getRestrictedCapability` returns `session.getState().capability` only when state is `unlocked`; otherwise `null`. The capability is never minted/cloned/serialized/persisted by UI code. Lock/background/unmount call `session.lock()` (invalidating the capability) and cancel the read controller; the read controller also clears state on invalidation.
+- **Read path:** UI reads only through `coordinator.readRestrictedDraft({ workoutId })` (coordinator resolves owner from trusted local owner store and revalidates capability/user/workout before and after the storage read). No direct draft-storage read from UI, no caller-supplied user id, no API client/session token use. The restricted coordinator is configured with no server auth (`isServerAuthenticated=false`, `getServerUserId=null`, `offline` connectivity) and throwing API stubs.
+- **Rendered fields (persisted draft only):** workout name, status (in progress/completed), read-only label, saved-on-device timestamp (from `document.savedAt`), pending-operation count, rejected-operation labels (safe `describeRejectedOperations`), exercises in persisted order (position, name, set count), sets in persisted order (set number, reps/weightKg summary, completed/not completed). Missing snapshot shows a safe unavailable message.
+- **Mutation controls excluded:** no add/remove exercise, no add/edit/complete set, no finish/save/discard/delete, no replay/retry-mutation controls, no inputs, no `coordinator.mutate()` call. Lock is available; "Try Again" clears local read state, locks, then calls the existing SessionGate retry flow.
+- **Read consistency:** draft is a whole JSON document in AsyncStorage; `read` parses the complete string, so partial JSON writes are not observable. A restricted read may return the last complete persisted document while an authenticated write is in flight (known 2B.4.5 limitation); the UI labels content as "saved local copy / read-only / not synced while offline" and never claims server freshness. No replay/reconciliation.
+- **Concurrency/lifecycle:** request generation + session-state check before publish; stale/late results after lock, background, unmount, newer read, or capability invalidation are discarded. Invalid-capability read errors trigger lock + clear.
+- **Tests:** `src/lib/offline-recovery-read.test.ts` (6) covers live-capability-only read, locked/denied no-read, lock clears pending read, stale older read discarded after newer unlock/read, safe missing-draft error, invalidation during read locks/clears. Existing recovery/coordinator/auth/route-boundary suites remain green.
+- **Not implemented here:** mutation/replay/reconciliation, logout/durable revocation (2B.4.7), physical-device validation (2B.4.8), Phase 2C.
 
 ### 2B.4.7 — Logout and account-switch cleanup
 
@@ -911,8 +916,8 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 - **2B.4.3 revocation is not durable.** If protected deletion fails, a surviving record can be re-read after restart; see §9.3.1 for the proposed epoch/tombstone contract. `[P]` + `[D]`
 - **M1 stale-record persistence (carried into 2B.4.4).** An older provisioning write can land, then a newer attempt can fail; the older attempt returns `superseded` while its protected record remains. Route access never relies on provisioning results and always performs the real protected unlock, but copy or logic must not infer "no record" from a failed/superseded attempt. `[P]`
 - **Restricted-route isolation is application-level.** It keeps tabs and API screens unmounted for this code path; it is not a sandbox against arbitrary same-runtime code. `[P]`
-- **Coordinator enforcement is implemented (2B.4.5) but not wired into a restricted UI.** The coordinator rejects restricted mutations and requires a valid capability for restricted reads, and `createDefaultWorkoutMutationCoordinator` omits `getRestrictedCapability`, so its restricted branch fails closed (`offline-authorization-required`) until the 2B.4.6 container passes the in-memory capability. Owner-only mutation is no longer possible. `[P]`
-- **Full container/read-only UI is not implemented.** 2B.4.4 shows only the unlock/locked shell; completed-draft read-only rendering is 2B.4.6. `[P]`
+- **Coordinator enforcement and restricted read-only UI are wired (2B.4.5/2B.4.6).** The screen passes the live in-memory capability only while unlocked; the coordinator rejects restricted mutations and validates restricted reads. `createDefaultWorkoutMutationCoordinator` still omits `getRestrictedCapability` by default, so unrelated callers fail closed. The restricted UI renders no mutation controls and makes no API/session calls. `[P]`
+- **Restricted container/read-only UI is implemented (2B.4.6) with known limits.** It shows a read-only local snapshot after unlock; it does not support editing, replay, reconciliation, or fresh server fetch. Completed drafts with unresolved operations are displayable read-only when authorized; finalized completed drafts remain non-recoverable by the existing authorization model. `[P]`
 - **Physical lifecycle behavior is unverified.** Whether an OS biometric sheet emits `inactive` and how resume behaves must be validated on iOS/Android; tests cover the controller contract only. `[U]`
 - **Draft is plaintext in AsyncStorage.** Encryption is a separate decision. `[C]` + `[O]`
 - **Platform variance** must be tested on physical iOS/Android; simulators do not enforce biometric retrieval. `[D]`
