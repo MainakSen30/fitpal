@@ -1,13 +1,41 @@
-import * as SecureStore from 'expo-secure-store';
-import { publicApi } from './api';
-import { createLogoutService } from './logout';
-import { resolveAuthenticatedUserId } from './profile';
-import { createRestTimerLogoutCleanup } from './rest-timer-persistence';
-import { restTimerStorage } from './rest-timer-storage-instance';
-import { session } from './session';
-import { AUTH_TOKEN_KEY } from './signup-storage';
+import * as SecureStore from "expo-secure-store";
+import { publicApi } from "./api";
+import { createLogoutService } from "./logout";
+import { revokeOfflineWorkoutAuthorizationForUser } from "./offline-workout-authorization-storage";
+import { resolveAuthenticatedUserId } from "./profile";
+import { createRestTimerLogoutCleanup } from "./rest-timer-persistence";
+import { restTimerStorage } from "./rest-timer-storage-instance";
+import { session } from "./session";
+import { AUTH_TOKEN_KEY } from "./signup-storage";
 
-const restTimerLogoutCleanup = createRestTimerLogoutCleanup({ storage: restTimerStorage });
+const restTimerLogoutCleanup = createRestTimerLogoutCleanup({
+  storage: restTimerStorage,
+});
+
+const secureStore = {
+  getItemAsync: (
+    key: string,
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
+  ) => SecureStore.getItemAsync(key, options),
+  setItemAsync: (
+    key: string,
+    value: string,
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
+  ) => SecureStore.setItemAsync(key, value, options),
+  deleteItemAsync: (
+    key: string,
+    options?: {
+      requireAuthentication?: boolean;
+      authenticationPrompt?: string;
+    },
+  ) => SecureStore.deleteItemAsync(key, options),
+};
 
 /** Shared by the profile overview and security screen; clear local data before revoking. */
 export const profileLogoutService = createLogoutService({
@@ -20,10 +48,23 @@ export const profileLogoutService = createLogoutService({
   },
   cleanup: {
     run: async (userId) => {
-      const result = await restTimerLogoutCleanup.clear(userId);
-      if (result.kind === 'cleared') return 'cleared';
-      if (result.kind === 'skipped') return 'skipped';
-      return 'failed';
+      // Durable offline auth revocation first: it invalidates in-memory capability state
+      // and records a per-user revoked marker before any remote revocation. Drafts are preserved.
+      const authResult = await revokeOfflineWorkoutAuthorizationForUser(
+        userId,
+        {
+          secureStore,
+          ownerStore: secureStore,
+          now: () => Date.now(),
+        },
+      );
+
+      const restTimerResult = await restTimerLogoutCleanup.clear(userId);
+
+      if (authResult.ok !== true) return "failed";
+      if (restTimerResult.kind === "cleared") return "cleared";
+      if (restTimerResult.kind === "skipped") return "skipped";
+      return "failed";
     },
     release: (userId) => restTimerLogoutCleanup.release(userId),
   },

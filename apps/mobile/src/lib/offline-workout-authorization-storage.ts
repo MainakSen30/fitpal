@@ -3,9 +3,13 @@ import {
   checkOfflineWorkoutProvisioningEligibility,
   createOfflineWorkoutAuthorizationRecord,
   evaluateOfflineWorkoutAuthorization,
+  offlineWorkoutAuthEpochStorageKey,
+  parseOfflineWorkoutAuthorizationEpochRecord,
   parseOfflineWorkoutAuthorizationRecord,
+  serializeOfflineWorkoutAuthorizationEpochRecord,
   type OfflineWorkoutAuthorizationCapability,
   type OfflineWorkoutAuthorizationDenialReason,
+  type OfflineWorkoutAuthorizationEpochRecord,
   type OfflineWorkoutAuthorizationRecord,
 } from "./offline-workout-authorization";
 import {
@@ -62,7 +66,15 @@ export type OfflineWorkoutAuthErrorCategory =
   | "completed-finalized"
   | "ambiguous-draft-workout"
   | "invalid-draft"
-  | "invalid-clock";
+  | "invalid-clock"
+  | "legacy-authorization-record"
+  | "revocation-state-missing"
+  | "revocation-state-invalid"
+  | "revocation-state-unreadable"
+  | "revocation-state-revoked"
+  | "authorization-epoch-mismatch"
+  | "authorization-generation-mismatch"
+  | "revocation-in-progress";
 
 export type OfflineWorkoutAuthResult =
   | {
@@ -86,6 +98,20 @@ export type OfflineWorkoutAuthWriteResult =
     };
 
 export type OfflineWorkoutAuthDeleteResult = OfflineWorkoutAuthWriteResult;
+
+export type OfflineWorkoutAuthorizationCleanupResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | "revocation-state-unreadable"
+        | "revocation-state-invalid"
+        | "revocation-write-failed"
+        | "owner-storage-error"
+        | "owner-clear-failed"
+        | "owner-mismatch";
+      cause?: unknown;
+    };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -174,6 +200,22 @@ function mapDenial(
     case "not-server-authenticated":
     case "biometrics-unavailable":
       return "secure-store-failure";
+    case "legacy-authorization-record":
+      return "legacy-authorization-record";
+    case "revocation-state-missing":
+      return "revocation-state-missing";
+    case "revocation-state-invalid":
+      return "revocation-state-invalid";
+    case "revocation-state-unreadable":
+      return "revocation-state-unreadable";
+    case "revocation-state-revoked":
+      return "revocation-state-revoked";
+    case "authorization-epoch-mismatch":
+      return "authorization-epoch-mismatch";
+    case "authorization-generation-mismatch":
+      return "authorization-generation-mismatch";
+    case "revocation-in-progress":
+      return "revocation-in-progress";
   }
 }
 
@@ -188,6 +230,11 @@ let unlockSequence = 0;
 // never mints a capability.
 let provisionSequence = 0;
 let provisionEpoch = 0;
+
+/** Per-user in-process lifecycle gates. Not durable and not cross-runtime. */
+const revocationInProgressUsers = new Set<string>();
+const provisioningInProgressUsers = new Set<string>();
+const userLifecycleTails = new Map<string, Promise<void>>();
 
 /**
  * FIFO serialization for the fixed protected key. Writes and clears share this
@@ -204,6 +251,196 @@ function enqueueProtectedMutation<T>(operation: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return result;
+}
+
+function enqueueUserLifecycle<T>(
+  userId: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = userLifecycleTails.get(userId) ?? Promise.resolve();
+  const result = previous.then(operation, operation);
+  const tail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  userLifecycleTails.set(userId, tail);
+  void tail.then(() => {
+    if (userLifecycleTails.get(userId) === tail)
+      userLifecycleTails.delete(userId);
+  });
+  return result;
+}
+
+function isLifecycleBusy(userId: string): boolean {
+  return (
+    revocationInProgressUsers.has(userId) ||
+    provisioningInProgressUsers.has(userId)
+  );
+}
+
+function isUuid(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  );
+}
+
+function bytesToUuidV4(bytes: Uint8Array): string | null {
+  if (bytes.length < 16) return null;
+  const b = Array.from(bytes.slice(0, 16));
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
+  const hex = b.map((n) => n.toString(16).padStart(2, "0")).join("");
+  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+  return isUuid(id) ? id : null;
+}
+
+function createAuthorizationGenerationId(): string | null {
+  const cryptoObj = (
+    globalThis as unknown as {
+      crypto?: {
+        randomUUID?: () => string;
+        getRandomValues?: <T extends ArrayBufferView>(array: T) => T;
+      };
+    }
+  ).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
+    const id = cryptoObj.randomUUID();
+    if (isUuid(id)) return id;
+  }
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const bytes = new Uint8Array(16);
+    cryptoObj.getRandomValues(bytes);
+    const id = bytesToUuidV4(bytes);
+    if (isUuid(id)) return id;
+  }
+  try {
+    // Optional runtime fallback when available in React Native builds.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const expoCrypto = require("expo-crypto") as {
+      randomUUID?: () => string;
+      getRandomValues?: (byteCount: number) => Uint8Array;
+    };
+    if (typeof expoCrypto.randomUUID === "function") {
+      const id = expoCrypto.randomUUID();
+      if (isUuid(id)) return id;
+    }
+    if (typeof expoCrypto.getRandomValues === "function") {
+      const id = bytesToUuidV4(expoCrypto.getRandomValues(16));
+      if (isUuid(id)) return id;
+    }
+  } catch {
+    // no secure random source available
+  }
+  return null;
+}
+
+type EpochReadResult =
+  | { ok: true; record: OfflineWorkoutAuthorizationEpochRecord | null }
+  | {
+      ok: false;
+      reason: "revocation-state-unreadable" | "revocation-state-invalid";
+    };
+
+async function readEpochRecord(
+  store: OfflineWorkoutAuthSecureStoreLike,
+  userId: string,
+): Promise<EpochReadResult> {
+  const key = offlineWorkoutAuthEpochStorageKey(userId);
+  let raw: string | null;
+  try {
+    raw = await store.getItemAsync(key);
+  } catch {
+    return { ok: false, reason: "revocation-state-unreadable" };
+  }
+  if (raw === null) return { ok: true, record: null };
+  const parsed = parseOfflineWorkoutAuthorizationEpochRecord(raw, userId);
+  if (!parsed.ok) return { ok: false, reason: "revocation-state-invalid" };
+  return { ok: true, record: parsed.record };
+}
+
+async function writeEpochRecord(
+  store: OfflineWorkoutAuthSecureStoreLike,
+  record: OfflineWorkoutAuthorizationEpochRecord,
+): Promise<
+  | { ok: true }
+  | {
+      ok: false;
+      reason:
+        | "revocation-write-failed"
+        | "revocation-state-invalid"
+        | "revocation-state-unreadable";
+    }
+> {
+  const key = offlineWorkoutAuthEpochStorageKey(record.userId);
+  let serialized: string;
+  try {
+    serialized = serializeOfflineWorkoutAuthorizationEpochRecord(record);
+  } catch {
+    return { ok: false, reason: "revocation-state-invalid" };
+  }
+  try {
+    await store.setItemAsync(key, serialized);
+  } catch {
+    return { ok: false, reason: "revocation-write-failed" };
+  }
+  const readBack = await readEpochRecord(store, record.userId);
+  if (!readBack.ok) return readBack;
+  const current = readBack.record;
+  if (
+    !current ||
+    current.schemaVersion !== record.schemaVersion ||
+    current.userId !== record.userId ||
+    current.epoch !== record.epoch ||
+    current.authorizationGeneration !== record.authorizationGeneration ||
+    current.state !== record.state ||
+    current.updatedAt !== record.updatedAt
+  ) {
+    return { ok: false, reason: "revocation-write-failed" };
+  }
+  return { ok: true };
+}
+
+function nextEpochNumber(
+  existing: OfflineWorkoutAuthorizationEpochRecord | null,
+): number {
+  if (!existing) return 1;
+  const next = existing.epoch + 1;
+  return Number.isSafeInteger(next) && next > 0 ? next : existing.epoch;
+}
+
+function makeRevokedEpochRecord(
+  userId: string,
+  existing: OfflineWorkoutAuthorizationEpochRecord | null,
+  now: number,
+  generationId: string,
+): OfflineWorkoutAuthorizationEpochRecord {
+  return {
+    schemaVersion: 1,
+    userId,
+    epoch: nextEpochNumber(existing),
+    authorizationGeneration: generationId,
+    state: "revoked",
+    updatedAt: now,
+  };
+}
+
+function makeActiveEpochRecord(
+  userId: string,
+  existing: OfflineWorkoutAuthorizationEpochRecord | null,
+  now: number,
+  generationId: string,
+): OfflineWorkoutAuthorizationEpochRecord {
+  return {
+    schemaVersion: 1,
+    userId,
+    epoch: nextEpochNumber(existing),
+    authorizationGeneration: generationId,
+    state: "active",
+    updatedAt: now,
+  };
 }
 
 function issueCapability(
@@ -300,6 +537,17 @@ export async function unlockOfflineWorkoutAuthorization(
   // 2. Parse record. Its userId/workoutId remain untrusted lookup hints until binding passes.
   const parsed = parseOfflineWorkoutAuthorizationRecord(raw);
   if (!parsed.ok) return { ok: false, reason: mapDenial(parsed.reason) };
+  if (isLifecycleBusy(parsed.record.userId)) {
+    return { ok: false, reason: "revocation-in-progress" };
+  }
+
+  // 2b. Durable revocation marker is required (fail closed when missing/invalid/unreadable).
+  const epochRead = await readEpochRecord(
+    deps.secureStore,
+    parsed.record.userId,
+  );
+  if (isStale()) return { ok: false, reason: "superseded" };
+  if (!epochRead.ok) return { ok: false, reason: epochRead.reason };
 
   // 3. Read owner record via trusted existing parser/store. Do not use the convenience
   // wrapper that collapses storage errors into null.
@@ -338,12 +586,14 @@ export async function unlockOfflineWorkoutAuthorization(
     return { ok: false, reason: "invalid-draft" };
   }
 
-  // 5. Pure evaluation: time, triple identity, workout binding, recovery policy.
+  // 5. Pure evaluation: time, triple identity, workout binding, durable revocation marker,
+  // and recovery policy.
   const decision = evaluateOfflineWorkoutAuthorization({
     rawRecord: raw,
     ownerUserId: owner.userId,
     draft: draftRead.document,
     now: deps.now(),
+    epochMarker: epochRead.record,
   });
   if (isStale()) return { ok: false, reason: "superseded" };
   if (decision.status === "expired")
@@ -354,6 +604,10 @@ export async function unlockOfflineWorkoutAuthorization(
     return { ok: false, reason: "secure-store-failure" };
 
   // 6. Issue capability only after the protected read and all validation succeeded.
+  // Re-check revocation/provisioning gate so a logout cannot race a late issuance.
+  if (isLifecycleBusy(parsed.record.userId)) {
+    return { ok: false, reason: "revocation-in-progress" };
+  }
   const capability = issueCapability(decision.record, decision.readOnly);
   return {
     ok: true,
@@ -419,6 +673,10 @@ async function deleteProtectedAuthorizationRecord(deps: {
  * Narrow lifecycle clear for logout / account switch / explicit disablement.
  * Invalidates first so the capability fails closed even if deletion fails. Never
  * issues authority and always targets the fixed key.
+ *
+ * This function is NOT sufficient for durable logout revocation by itself: it does
+ * not advance a durable per-user epoch marker. Use `revokeOfflineWorkoutAuthorizationForUser`
+ * for explicit logout cleanup.
  */
 export function clearOfflineWorkoutAuthorizationRecord(deps: {
   secureStore: OfflineWorkoutAuthSecureStoreLike;
@@ -430,6 +688,124 @@ export function clearOfflineWorkoutAuthorizationRecord(deps: {
   return enqueueProtectedMutation(() =>
     deleteProtectedAuthorizationRecord(deps),
   );
+}
+
+/**
+ * Durable logout revocation for a known server-authenticated user. This is the
+ * logout-path entry point: it invalidates in-memory capabilities first, then
+ * durably revokes the user's epoch marker (verified by read-back), then clears
+ * the local owner only when the stored owner is proven to belong to the same
+ * user, then attempts to delete the fixed protected record only when it is safe
+ * and user-matched. Draft data is never deleted.
+ *
+ * Deletion failure is non-fatal only after durable revocation is independently
+ * confirmed. Missing protected record is treated as complete.
+ */
+export async function revokeOfflineWorkoutAuthorizationForUser(
+  userId: string,
+  deps: {
+    secureStore: OfflineWorkoutAuthSecureStoreLike;
+    ownerStore: WorkoutDraftOwnerStorageLike;
+    now: () => number;
+  },
+): Promise<OfflineWorkoutAuthorizationCleanupResult> {
+  if (typeof userId !== "string" || userId.trim().length === 0) {
+    return { ok: false, reason: "revocation-state-invalid" };
+  }
+
+  // Immediate in-process fail-closed barrier before queueing durable work.
+  invalidateOfflineWorkoutAuthorization();
+  revocationInProgressUsers.add(userId);
+
+  return enqueueUserLifecycle(userId, async () => {
+    try {
+      const now = deps.now();
+      if (typeof now !== "number" || !Number.isSafeInteger(now) || now <= 0) {
+        return { ok: false, reason: "revocation-state-invalid" };
+      }
+
+      const generationId = createAuthorizationGenerationId();
+      if (!generationId) {
+        // No safe random source: do not reuse/re-activate state.
+        return { ok: false, reason: "revocation-write-failed" };
+      }
+
+      const epochRead = await readEpochRecord(deps.secureStore, userId);
+      if (!epochRead.ok) return { ok: false, reason: epochRead.reason };
+
+      const revoked = makeRevokedEpochRecord(
+        userId,
+        epochRead.record,
+        now,
+        generationId,
+      );
+      const written = await writeEpochRecord(deps.secureStore, revoked);
+      if (!written.ok) return { ok: false, reason: written.reason };
+
+      // Durable revocation is confirmed (writeEpochRecord read-back verified).
+      // Best-effort owner clear is allowed only when owner is absent or proven same-user.
+      let ownerRaw: string | null;
+      try {
+        ownerRaw = await deps.ownerStore.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+      } catch (error) {
+        return { ok: false, reason: "owner-storage-error", cause: error };
+      }
+      const owner = parseLocalWorkoutDraftOwner(ownerRaw);
+      if (owner && owner.userId !== userId) {
+        return { ok: false, reason: "owner-mismatch" };
+      }
+      if (owner && owner.userId === userId) {
+        try {
+          await deps.ownerStore.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+        } catch (error) {
+          // Durable revocation is already confirmed; a stale owner record can only
+          // cause fail-closed behavior. Still report failure so logout can be retried.
+          return { ok: false, reason: "owner-clear-failed", cause: error };
+        }
+      }
+
+      // Protected-record deletion is non-fatal only after verified revocation.
+      // It is user-scoped: read record without biometric prompt when possible and
+      // delete only if parsed record belongs to the logout target. Missing is complete.
+      let raw: string | null = null;
+      let canInspectRecord = true;
+      try {
+        raw = await deps.secureStore.getItemAsync(
+          OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+        );
+      } catch {
+        canInspectRecord = false;
+      }
+      if (canInspectRecord) {
+        if (raw === null) {
+          return { ok: true };
+        }
+        const parsed = parseOfflineWorkoutAuthorizationRecord(raw);
+        if (!parsed.ok || parsed.record.userId !== userId) {
+          // Malformed, legacy, or another user's record: never delete blindly.
+          return { ok: true };
+        }
+        // Target user's protected record. Try delete without prompt first; if it
+        // requires biometric auth (expected on platforms that enforce it), skip.
+        try {
+          await enqueueProtectedMutation(async () => {
+            await deps.secureStore.deleteItemAsync(
+              OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+            );
+          });
+        } catch {
+          // Best-effort after durable revocation; do not fail logout.
+        }
+        return { ok: true };
+      }
+
+      // Could not inspect protected record (some platforms may require auth for reads).
+      // Durable revocation already blocks reuse; do not attempt blind deletion.
+      return { ok: true };
+    } finally {
+      revocationInProgressUsers.delete(userId);
+    }
+  });
 }
 
 /**
@@ -542,6 +918,14 @@ function mapProvisioningDenial(
     case "invalid-record-shape":
     case "expired":
     case "clock-rollback":
+    case "legacy-authorization-record":
+    case "revocation-state-missing":
+    case "revocation-state-invalid":
+    case "revocation-state-unreadable":
+    case "revocation-state-revoked":
+    case "authorization-epoch-mismatch":
+    case "authorization-generation-mismatch":
+    case "revocation-in-progress":
       return "invalid-draft";
   }
 }
@@ -566,6 +950,8 @@ async function runProvisioningWorkflow(
     seq !== provisionSequence ||
     epoch !== provisionEpoch ||
     currentServerUserId(deps.session) !== startUserId;
+
+  if (isLifecycleBusy(startUserId)) return { ok: false, reason: "superseded" };
 
   // Availability must come from the platform capability check, never a caller
   // boolean or a platform/config assumption.
@@ -633,48 +1019,117 @@ async function runProvisioningWorkflow(
     return { ok: false, reason: mapProvisioningDenial(eligibility.reason) };
   }
 
-  const created = createOfflineWorkoutAuthorizationRecord({
-    userId: startUserId,
-    workoutId: eligibility.workoutId,
-    now: deps.now(),
-  });
-  if (!created.ok)
-    return { ok: false, reason: mapProvisioningDenial(created.reason) };
-
   const writeDeps =
     deps.prompt === undefined
       ? { secureStore: deps.secureStore }
       : { secureStore: deps.secureStore, prompt: deps.prompt };
 
-  // FIFO with the clear path: an older attempt that has not started its native
-  // write skips here; an older attempt already writing finishes, and any newer
-  // valid attempt runs after it and becomes the final record.
-  return enqueueProtectedMutation(async () => {
-    if (isStale()) return { ok: false, reason: "superseded" };
-
-    const written = await writeProtectedAuthorizationRecord(
-      writeDeps,
-      created.record,
-    );
-    if (!written.ok) {
-      if (written.reason === "auth-cancelled-or-rejected") {
-        return { ok: false, reason: "write-auth-cancelled" };
-      }
-      if (written.reason === "biometric-unavailable") {
-        return { ok: false, reason: "write-biometric-unavailable" };
-      }
-      return { ok: false, reason: "write-failed" };
+  // FIFO with clear/revocation path per user and fixed-key mutation queue.
+  return enqueueUserLifecycle(startUserId, async () => {
+    if (isStale() || isLifecycleBusy(startUserId)) {
+      return { ok: false, reason: "superseded" };
     }
+    provisioningInProgressUsers.add(startUserId);
+    try {
+      const now = deps.now();
+      const generationId = createAuthorizationGenerationId();
+      if (!generationId) return { ok: false, reason: "write-failed" };
 
-    // A session switch or clear during the protected write must never report
-    // success. The record may already exist; only a later clear removes it.
-    if (isStale()) return { ok: false, reason: "superseded" };
+      const existingEpoch = await readEpochRecord(
+        deps.secureStore,
+        startUserId,
+      );
+      if (!existingEpoch.ok) return { ok: false, reason: "write-failed" };
 
-    return {
-      ok: true,
-      workoutId: eligibility.workoutId,
-      readOnly: eligibility.readOnly,
-    };
+      const activeEpoch = makeActiveEpochRecord(
+        startUserId,
+        existingEpoch.record,
+        now,
+        generationId,
+      );
+      const created = createOfflineWorkoutAuthorizationRecord({
+        userId: startUserId,
+        workoutId: eligibility.workoutId,
+        now,
+        authorizationEpoch: activeEpoch.epoch,
+        authorizationGeneration: activeEpoch.authorizationGeneration,
+      });
+      if (!created.ok)
+        return { ok: false, reason: mapProvisioningDenial(created.reason) };
+
+      return enqueueProtectedMutation(async () => {
+        // Re-check after queue wait: logout/revocation wins.
+        if (isStale() || revocationInProgressUsers.has(startUserId)) {
+          return { ok: false, reason: "superseded" };
+        }
+
+        const epochWritten = await writeEpochRecord(
+          deps.secureStore,
+          activeEpoch,
+        );
+        if (!epochWritten.ok) return { ok: false, reason: "write-failed" };
+        if (isStale() || revocationInProgressUsers.has(startUserId)) {
+          // Leave marker as-is? no: it would be active but record may not match; safer to fail closed by revoking.
+          const rollback = makeRevokedEpochRecord(
+            startUserId,
+            activeEpoch,
+            now,
+            createAuthorizationGenerationId() ??
+              activeEpoch.authorizationGeneration,
+          );
+          await writeEpochRecord(deps.secureStore, rollback);
+          return { ok: false, reason: "superseded" };
+        }
+
+        const written = await writeProtectedAuthorizationRecord(
+          writeDeps,
+          created.record,
+        );
+        if (!written.ok) {
+          // Do not leave an active marker without a matching protected record.
+          const rollbackGen =
+            createAuthorizationGenerationId() ??
+            activeEpoch.authorizationGeneration;
+          const rollback = makeRevokedEpochRecord(
+            startUserId,
+            activeEpoch,
+            now,
+            rollbackGen,
+          );
+          await writeEpochRecord(deps.secureStore, rollback);
+          if (written.reason === "auth-cancelled-or-rejected") {
+            return { ok: false, reason: "write-auth-cancelled" };
+          }
+          if (written.reason === "biometric-unavailable") {
+            return { ok: false, reason: "write-biometric-unavailable" };
+          }
+          return { ok: false, reason: "write-failed" };
+        }
+
+        // A session switch or revocation during the protected write must never report success.
+        if (isStale() || revocationInProgressUsers.has(startUserId)) {
+          const rollbackGen =
+            createAuthorizationGenerationId() ??
+            activeEpoch.authorizationGeneration;
+          const rollback = makeRevokedEpochRecord(
+            startUserId,
+            activeEpoch,
+            now,
+            rollbackGen,
+          );
+          await writeEpochRecord(deps.secureStore, rollback);
+          return { ok: false, reason: "superseded" };
+        }
+
+        return {
+          ok: true,
+          workoutId: eligibility.workoutId,
+          readOnly: eligibility.readOnly,
+        };
+      });
+    } finally {
+      provisioningInProgressUsers.delete(startUserId);
+    }
   });
 }
 
@@ -709,4 +1164,7 @@ export function _resetOfflineWorkoutAuthorizationAdapterForTests(): void {
   provisionSequence = 0;
   provisionEpoch = 0;
   protectedMutationTail = Promise.resolve();
+  revocationInProgressUsers.clear();
+  provisioningInProgressUsers.clear();
+  userLifecycleTails.clear();
 }

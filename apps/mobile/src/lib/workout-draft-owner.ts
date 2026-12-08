@@ -1,4 +1,4 @@
-export const WORKOUT_DRAFT_OWNER_KEY = 'fitpal.workout-draft-owner.v1';
+export const WORKOUT_DRAFT_OWNER_KEY = "fitpal.workout-draft-owner.v1";
 
 export type LocalWorkoutDraftOwner = {
   /** Server-verified user id recorded when an authenticated session was resolved. Not proof of current auth. */
@@ -12,11 +12,13 @@ export type WorkoutDraftOwnerStorageLike = {
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function parseLocalWorkoutDraftOwner(raw: string | null): LocalWorkoutDraftOwner | null {
-  if (typeof raw !== 'string' || raw.length === 0) return null;
+export function parseLocalWorkoutDraftOwner(
+  raw: string | null,
+): LocalWorkoutDraftOwner | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
   let value: unknown;
   try {
     value = JSON.parse(raw);
@@ -25,21 +27,23 @@ export function parseLocalWorkoutDraftOwner(raw: string | null): LocalWorkoutDra
   }
   if (!isRecord(value)) return null;
   const userId = value.userId;
-  if (typeof userId !== 'string' || userId.trim().length === 0) return null;
+  if (typeof userId !== "string" || userId.trim().length === 0) return null;
   // Reject unknown keys to keep the record minimal and unambiguous.
-  const allowed = new Set(['userId']);
+  const allowed = new Set(["userId"]);
   if (Object.keys(value).some((k) => !allowed.has(k))) return null;
   return { userId };
 }
 
-export function serializeLocalWorkoutDraftOwner(owner: LocalWorkoutDraftOwner): string {
+export function serializeLocalWorkoutDraftOwner(
+  owner: LocalWorkoutDraftOwner,
+): string {
   const parsed = parseLocalWorkoutDraftOwner(JSON.stringify(owner));
-  if (!parsed) throw new Error('Invalid local workout draft owner');
+  if (!parsed) throw new Error("Invalid local workout draft owner");
   return JSON.stringify(parsed);
 }
 
 async function getDefaultStore(): Promise<WorkoutDraftOwnerStorageLike> {
-  const SecureStore = await import('expo-secure-store');
+  const SecureStore = await import("expo-secure-store");
   return {
     getItemAsync: (key) => SecureStore.getItemAsync(key),
     setItemAsync: (key, value) => SecureStore.setItemAsync(key, value),
@@ -73,10 +77,13 @@ export async function recordLocalWorkoutDraftOwner(
   userId: string,
   store?: WorkoutDraftOwnerStorageLike,
 ): Promise<boolean> {
-  if (typeof userId !== 'string' || userId.trim().length === 0) return false;
+  if (typeof userId !== "string" || userId.trim().length === 0) return false;
   try {
     const s = store ?? (await getDefaultStore());
-    await s.setItemAsync(WORKOUT_DRAFT_OWNER_KEY, serializeLocalWorkoutDraftOwner({ userId }));
+    await s.setItemAsync(
+      WORKOUT_DRAFT_OWNER_KEY,
+      serializeLocalWorkoutDraftOwner({ userId }),
+    );
     return true;
   } catch {
     return false;
@@ -95,10 +102,52 @@ export async function clearLocalWorkoutDraftOwner(
   }
 }
 
+export type ClearLocalWorkoutDraftOwnerForUserResult =
+  | { kind: "cleared" }
+  | { kind: "absent" }
+  | { kind: "mismatch"; ownerUserId: string }
+  | { kind: "storage-error"; cause?: unknown }
+  | { kind: "invalid-owner-record" };
+
+/**
+ * Clears the local owner record only when it is proven to belong to the target
+ * server-authenticated user. Missing owner is treated as already complete.
+ * Malformed/unreadable owner records fail closed (no deletion).
+ */
+export async function clearLocalWorkoutDraftOwnerForUser(
+  userId: string,
+  store?: WorkoutDraftOwnerStorageLike,
+): Promise<ClearLocalWorkoutDraftOwnerForUserResult> {
+  if (typeof userId !== "string" || userId.trim().length === 0) {
+    return {
+      kind: "storage-error",
+      cause: new Error("userId must be a non-empty string"),
+    };
+  }
+  try {
+    const s = store ?? (await getDefaultStore());
+    let raw: string | null;
+    try {
+      raw = await s.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+    } catch (cause) {
+      return { kind: "storage-error", cause };
+    }
+    if (raw === null) return { kind: "absent" };
+    const owner = parseLocalWorkoutDraftOwner(raw);
+    if (!owner) return { kind: "invalid-owner-record" };
+    if (owner.userId !== userId)
+      return { kind: "mismatch", ownerUserId: owner.userId };
+    await s.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+    return { kind: "cleared" };
+  } catch (cause) {
+    return { kind: "storage-error", cause };
+  }
+}
+
 export type LocalDraftAccess =
-  | { kind: 'allowed'; userId: string }
-  | { kind: 'no-owner' }
-  | { kind: 'owner-mismatch'; ownerUserId: string };
+  | { kind: "allowed"; userId: string }
+  | { kind: "no-owner" }
+  | { kind: "owner-mismatch"; ownerUserId: string };
 
 /**
  * Determines whether a server-authenticated user may access a local draft.
@@ -113,16 +162,17 @@ export async function resolveLocalDraftAccess(
   serverUserId: string | null | undefined,
   store?: WorkoutDraftOwnerStorageLike,
 ): Promise<LocalDraftAccess> {
-  if (typeof serverUserId !== 'string' || serverUserId.trim().length === 0) {
+  if (typeof serverUserId !== "string" || serverUserId.trim().length === 0) {
     // No server-authenticated identity resolved - cannot authorize sync, and we also
     // cannot confirm ownership without an explicit owner record match request context.
     // Fail closed.
-    return { kind: 'no-owner' };
+    return { kind: "no-owner" };
   }
   const owner = await readLocalWorkoutDraftOwner(store);
-  if (!owner) return { kind: 'no-owner' };
-  if (owner.userId !== serverUserId) return { kind: 'owner-mismatch', ownerUserId: owner.userId };
-  return { kind: 'allowed', userId: serverUserId };
+  if (!owner) return { kind: "no-owner" };
+  if (owner.userId !== serverUserId)
+    return { kind: "owner-mismatch", ownerUserId: owner.userId };
+  return { kind: "allowed", userId: serverUserId };
 }
 
 /**

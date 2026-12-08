@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
+import { useEffect, useRef, useState } from "react";
+import { Alert } from "react-native";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "expo-router";
 import {
   nutritionQueryConfig,
   profileDetailQueryConfig,
   profileErrorMessage,
   resolveAuthenticatedUserId,
-} from '../../lib/profile';
-import { profileLogoutService } from '../../lib/profileLogout';
-import { session, useSessionSnapshot } from '../../lib/session';
+} from "../../lib/profile";
+import { profileLogoutService } from "../../lib/profileLogout";
+import { session, useSessionSnapshot } from "../../lib/session";
 
-export function useProfileDraft<T, D>(source: T | undefined, toDraft: (value: T) => D) {
+export function useProfileDraft<T, D>(
+  source: T | undefined,
+  toDraft: (value: T) => D,
+) {
   const [draft, setDraft] = useState<D | null>(null);
   const saved = useRef<string | null>(null);
 
@@ -30,7 +33,9 @@ export function useProfileDraft<T, D>(source: T | undefined, toDraft: (value: T)
   }
 
   const dirty = Boolean(
-    draft && source && JSON.stringify(draft) !== JSON.stringify(toDraft(source)),
+    draft &&
+      source &&
+      JSON.stringify(draft) !== JSON.stringify(toDraft(source)),
   );
   return { draft, setDraft, reset, dirty };
 }
@@ -78,35 +83,35 @@ export function useProfileLogout() {
     setBusy(true);
     try {
       const result = await profileLogoutService.revoke();
-      if (result === 'cleanup-failed') {
+      if (result === "cleanup-failed") {
         Alert.alert(
-          'Could not sign out',
-          'We could not clear the saved rest timer on this device, so your session was kept. Please try again.',
-          [{ text: 'OK' }],
+          "Could not sign out",
+          "We could not clear protected local session data on this device, so your session was kept. Please try again.",
+          [{ text: "OK" }],
         );
         return;
       }
-      if (result === 'local-cleanup-failed') {
+      if (result === "local-cleanup-failed") {
         // The server already revoked the session, so authenticated screens must
         // stay closed. The gate's cleanup error offers a retry that only repeats
         // local token deletion.
         session.localCleanupFailed();
         return;
       }
-      if (result === 'failed') {
+      if (result === "failed") {
         Alert.alert(
-          'Unable to sign out',
-          'The server session may still be active. Check your connection and try again.',
+          "Unable to sign out",
+          "The server session may still be active. Check your connection and try again.",
           [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Try again', onPress: () => void revoke() },
+            { text: "Cancel", style: "cancel" },
+            { text: "Try again", onPress: () => void revoke() },
           ],
         );
         return;
       }
       session.logoutCompleted();
       queryClient.clear();
-      router.replace('/(auth)/login');
+      router.replace("/(auth)/login");
     } finally {
       pending.current = false;
       setBusy(false);
@@ -115,9 +120,9 @@ export function useProfileLogout() {
 
   function confirm() {
     if (pending.current) return;
-    Alert.alert('Sign out', 'End this session on this device and the server?', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void revoke() },
+    Alert.alert("Sign out", "End this session on this device and the server?", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Sign out", style: "destructive", onPress: () => void revoke() },
     ]);
   }
 
