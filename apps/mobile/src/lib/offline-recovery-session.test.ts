@@ -36,6 +36,8 @@ function fixture(): {
     workoutId: WORKOUT_ID,
     now: NOW,
     ttlMs: TTL,
+    authorizationEpoch: 1,
+    authorizationGeneration: '11111111-1111-4111-8111-111111111111',
   });
   if (!created.ok) throw new Error('fixture');
   return {

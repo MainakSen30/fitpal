@@ -4,6 +4,8 @@ import {
   OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
   OFFLINE_WORKOUT_AUTH_TTL_MS,
   createOfflineWorkoutAuthorizationRecord,
+  offlineWorkoutAuthEpochStorageKey,
+  serializeOfflineWorkoutAuthorizationEpochRecord,
   type OfflineWorkoutAuthorizationCapability,
 } from './offline-workout-authorization';
 import {
@@ -107,10 +109,21 @@ function makeOwnerStore(initialUserId: string): {
   };
 }
 
-function makeSecureStore(record: unknown): OfflineWorkoutAuthSecureStoreLike {
+function makeSecureStore(record: unknown, userId = USER): OfflineWorkoutAuthSecureStoreLike {
+  const epoch = {
+    schemaVersion: 1 as const,
+    userId,
+    epoch: 1,
+    authorizationGeneration: '11111111-1111-4111-8111-111111111111',
+    state: 'active' as const,
+    updatedAt: NOW,
+  };
   return {
-    getItemAsync: async (key) =>
-      key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY ? JSON.stringify(record) : null,
+    getItemAsync: async (key) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) return JSON.stringify(record);
+      if (key === offlineWorkoutAuthEpochStorageKey(userId)) return serializeOfflineWorkoutAuthorizationEpochRecord(epoch);
+      return null;
+    },
     setItemAsync: async () => {},
     deleteItemAsync: async () => {},
   };
@@ -128,11 +141,13 @@ async function issueCapability(options: {
     workoutId,
     now: options.now ?? NOW,
     ttlMs: TTL,
+    authorizationEpoch: 1,
+    authorizationGeneration: '11111111-1111-4111-8111-111111111111',
   });
   if (!created.ok) throw new Error('fixture');
   const owner = makeOwnerStore(userId);
   const result = await unlockOfflineWorkoutAuthorization({
-    secureStore: makeSecureStore(created.record),
+    secureStore: makeSecureStore(created.record, userId),
     ownerStore: owner.store,
     draftStorage: {
       read: async () => ({ kind: 'ok', document: draftDoc(userId, workoutId) }),

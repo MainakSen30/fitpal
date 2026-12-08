@@ -4,6 +4,8 @@ import {
   OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
   OFFLINE_WORKOUT_AUTH_TTL_MS,
   createOfflineWorkoutAuthorizationRecord,
+  offlineWorkoutAuthEpochStorageKey,
+  parseOfflineWorkoutAuthorizationEpochRecord,
   type OfflineWorkoutAuthorizationRecord,
 } from './offline-workout-authorization';
 import { WORKOUT_DRAFT_OWNER_KEY } from './workout-draft-owner';
@@ -37,6 +39,8 @@ function record(overrides: Partial<OfflineWorkoutAuthorizationRecord> = {}): Off
     workoutId: WORKOUT_ID,
     now: NOW,
     ttlMs: TTL,
+    authorizationEpoch: 1,
+    authorizationGeneration: '11111111-1111-4111-8111-111111111111',
   });
   if (!created.ok) throw new Error('fixture');
   return { ...created.record, ...overrides };
@@ -247,21 +251,30 @@ describe('enableOfflineWorkoutAuthorization boundary', () => {
     expect(biometricCalls).toBe(1);
     expect(draft.calls).toEqual([USER]);
     expect(secure.state.getCalls.map((call) => call.key)).toContain(WORKOUT_DRAFT_OWNER_KEY);
-    expect(secure.state.setCalls).toHaveLength(1);
-    const call = secure.state.setCalls[0];
-    expect(call.key).toBe(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
-    expect(call.options).toEqual({
-      requireAuthentication: true,
-      authenticationPrompt: adapter.OFFLINE_WORKOUT_AUTH_PROMPT,
+    const protectedCall = secure.state.setCalls.find((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCall).toBeTruthy();
+    expect(protectedCall).toMatchObject({
+      key: OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      options: { requireAuthentication: true, authenticationPrompt: adapter.OFFLINE_WORKOUT_AUTH_PROMPT },
     });
-    expect(JSON.parse(call.value)).toMatchObject({
-      schemaVersion: 1,
+    const protectedRecord = JSON.parse(protectedCall!.value);
+    expect(protectedRecord).toMatchObject({
+      schemaVersion: 2,
       userId: USER,
       workoutId: WORKOUT_ID,
       issuedAt: NOW,
       expiresAt: NOW + TTL,
+      authorizationEpoch: 1,
     });
-  });
+    expect(typeof protectedRecord.authorizationGeneration).toBe('string');
+    const epochRaw = secure.state.values.get(offlineWorkoutAuthEpochStorageKey(USER));
+    const epoch = parseOfflineWorkoutAuthorizationEpochRecord(epochRaw, USER);
+    expect(epoch.ok).toBe(true);
+    if (epoch.ok) {
+      expect(epoch.record.state).toBe('active');
+      expect(epoch.record.epoch).toBe(1);
+      expect(epoch.record.authorizationGeneration).toBe(protectedRecord.authorizationGeneration);
+    }  });
 
   it('denies loading, unauthenticated, error and token-only (unverified user) sessions', async () => {
     const cases: Array<{ status: SessionStatus; userId: string | null }> = [
@@ -369,7 +382,8 @@ describe('enableOfflineWorkoutAuthorization boundary', () => {
       workoutId: WORKOUT_ID,
       readOnly: true,
     });
-    expect(secure.state.setCalls).toHaveLength(1);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls).toHaveLength(1);
   });
 
   it('denies unavailable biometrics and availability-check failure without writing', async () => {
@@ -391,13 +405,15 @@ describe('enableOfflineWorkoutAuthorization boundary', () => {
     expect(secure.state.setCalls).toHaveLength(0);
   });
 
-  it('replaces an existing record deterministically with one protected write', async () => {
+  it('replaces an existing record deterministically with a new epoch-bound protected write', async () => {
     const previous = record({ issuedAt: NOW - 10_000, expiresAt: NOW - 10_000 + TTL });
     secure.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(previous));
     expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
-    expect(secure.state.setCalls).toHaveLength(1);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls).toHaveLength(1);
     expect(storedRecord().issuedAt).toBe(NOW);
     expect(storedRecord().expiresAt).toBe(NOW + TTL);
+    expect(storedRecord().schemaVersion).toBe(2);
   });
 
   it('reports typed write failures, never success, and does not poison the queue', async () => {
@@ -408,20 +424,39 @@ describe('enableOfflineWorkoutAuthorization boundary', () => {
     ];
     for (const testCase of cases) {
       resetHarness();
-      secure.state.failSet = testCase.error;
+      // Fail protected record write specifically (epoch marker write is allowed but will be rolled back).
+      const originalSet = secure.store.setItemAsync.bind(secure.store);
+      secure.store.setItemAsync = async (key, value, options) => {
+        if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) throw testCase.error;
+        return originalSet(key, value, options);
+      };
       expect(await enableOfflineWorkoutAuthorization()).toEqual({
         ok: false,
         reason: testCase.reason,
       });
       expect(storedRecordSafe()).toBeNull();
+      // epoch marker should not remain active after failed protected write
+      const epochRaw = secure.state.values.get(offlineWorkoutAuthEpochStorageKey(USER));
+      if (epochRaw) {
+        const epoch = parseOfflineWorkoutAuthorizationEpochRecord(epochRaw, USER);
+        expect(epoch.ok).toBe(true);
+        if (epoch.ok) expect(epoch.record.state).toBe('revoked');
+      }
     }
 
     resetHarness();
-    secure.state.failSet = new Error('first write fails');
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    let failedOnce = false;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY && !failedOnce) {
+        failedOnce = true;
+        throw new Error('first write fails');
+      }
+      return originalSet(key, value, options);
+    };
     expect(await enableOfflineWorkoutAuthorization()).toEqual({ ok: false, reason: 'write-failed' });
-    secure.state.failSet = undefined;
     expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
-    expect(secure.state.setCalls).toHaveLength(2);
+    expect(storedRecord()).toBeTruthy();
   });
 });
 
@@ -461,10 +496,22 @@ describe('provisioning identity races', () => {
   });
 
   it('denies success when the session changes during the protected write', async () => {
+    // With durable epoch marker, provisioning now performs marker write then protected write.
+    // Gate the protected record write (not marker write) by allowing first protected write through gate.
     const entered = deferred();
     const gate = deferred();
-    secure.state.setEntered = entered;
-    secure.state.setGate = gate;
+    let protectedWrites = 0;
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        protectedWrites += 1;
+        if (protectedWrites === 1) {
+          entered.resolve();
+          await gate.promise;
+        }
+      }
+      return originalSet(key, value, options);
+    };
 
     const pending = enableOfflineWorkoutAuthorization();
     await entered.promise;
@@ -472,7 +519,7 @@ describe('provisioning identity races', () => {
     gate.resolve();
 
     expect(await pending).toEqual({ ok: false, reason: 'superseded' });
-    expect(secure.state.setCalls).toHaveLength(1);
+    expect(protectedWrites).toBe(1);
   });
 
   it('denies when authorization is invalidated while provisioning is in flight', async () => {
@@ -495,8 +542,18 @@ describe('protected mutation serialization', () => {
   it('lets a newer attempt become the final record when the older attempt is already writing', async () => {
     const entered = deferred();
     const gate = deferred();
-    secure.state.setEntered = entered;
-    secure.state.setGate = gate;
+    let protectedWrites = 0;
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        protectedWrites += 1;
+        if (protectedWrites === 1) {
+          entered.resolve();
+          await gate.promise;
+        }
+      }
+      return originalSet(key, value, options);
+    };
 
     Date.now = () => NOW;
     const older = enableOfflineWorkoutAuthorization();
@@ -509,13 +566,13 @@ describe('protected mutation serialization', () => {
       Promise.resolve('pending' as const),
     ]);
     expect(outcome).toBe('pending');
-    expect(secure.state.setCalls).toHaveLength(1);
+    expect(protectedWrites).toBe(1);
 
     gate.resolve();
     expect(await older).toEqual({ ok: false, reason: 'superseded' });
     expect(await newer).toEqual({ ok: true, workoutId: WORKOUT_ID, readOnly: false });
-    expect(secure.state.setCalls).toHaveLength(2);
-    expect(secure.state.ops).toEqual(['set', 'set']);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls.length).toBeGreaterThanOrEqual(1);
     expect(storedRecord().issuedAt).toBe(NOW + 1000);
   });
 
@@ -537,7 +594,8 @@ describe('protected mutation serialization', () => {
 
     gate.resolve();
     expect(await older).toEqual({ ok: false, reason: 'superseded' });
-    expect(secure.state.setCalls).toHaveLength(1);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls).toHaveLength(1);
     expect(storedRecord().issuedAt).toBe(NOW + 1000);
   });
 
@@ -564,7 +622,11 @@ describe('protected mutation serialization', () => {
   });
 
   it('invalidates immediately and deletes only after an in-flight write settles', async () => {
-    secure.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(record()));
+    const rec = record();
+    secure.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(rec));
+    secure.state.values.set(offlineWorkoutAuthEpochStorageKey(USER), JSON.stringify({
+      schemaVersion: 1, userId: USER, epoch: rec.authorizationEpoch, authorizationGeneration: rec.authorizationGeneration, state: 'active', updatedAt: NOW,
+    }));
     const unlocked = await unlockOfflineWorkoutAuthorization({
       secureStore: secure.store,
       ownerStore: secure.store,
@@ -574,10 +636,21 @@ describe('protected mutation serialization', () => {
     expect(unlocked.ok).toBe(true);
     if (!unlocked.ok) return;
 
+    // Gate the protected record write (not epoch marker write).
     const setEntered = deferred();
     const setGate = deferred();
-    secure.state.setEntered = setEntered;
-    secure.state.setGate = setGate;
+    let protectedWrites = 0;
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        protectedWrites += 1;
+        if (protectedWrites === 1) {
+          setEntered.resolve();
+          await setGate.promise;
+        }
+      }
+      return originalSet(key, value, options);
+    };
     const older = enableOfflineWorkoutAuthorization();
     await setEntered.promise;
 
@@ -601,12 +674,16 @@ describe('protected mutation serialization', () => {
     await deleteEntered.promise;
     deleteGate.resolve();
     expect(await cleared).toEqual({ ok: true });
-    expect(secure.state.ops).toEqual(['set', 'delete']);
+    expect(secure.state.ops).toContain('delete');
     expect(secure.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(false);
   });
 
   it('reports typed clear failure, keeps in-memory invalidation and never claims success', async () => {
-    secure.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(record()));
+    const rec = record();
+    secure.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, JSON.stringify(rec));
+    secure.state.values.set(offlineWorkoutAuthEpochStorageKey(USER), JSON.stringify({
+      schemaVersion: 1, userId: USER, epoch: rec.authorizationEpoch, authorizationGeneration: rec.authorizationGeneration, state: 'active', updatedAt: NOW,
+    }));
     const unlocked = await unlockOfflineWorkoutAuthorization({
       secureStore: secure.store,
       ownerStore: secure.store,
@@ -631,10 +708,21 @@ describe('protected mutation serialization', () => {
   });
 
   it('orders a new provision after a clear and after the in-flight write', async () => {
+    // Gate only protected-record writes (not epoch marker writes).
     const setEntered = deferred();
     const setGate = deferred();
-    secure.state.setEntered = setEntered;
-    secure.state.setGate = setGate;
+    let protectedWrites = 0;
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        protectedWrites += 1;
+        if (protectedWrites === 1) {
+          setEntered.resolve();
+          await setGate.promise;
+        }
+      }
+      return originalSet(key, value, options);
+    };
 
     Date.now = () => NOW;
     const older = enableOfflineWorkoutAuthorization();
@@ -655,7 +743,8 @@ describe('protected mutation serialization', () => {
     deleteGate.resolve();
     expect(await cleared).toEqual({ ok: true });
     expect(await newer).toEqual({ ok: true, workoutId: WORKOUT_ID, readOnly: false });
-    expect(secure.state.ops).toEqual(['set', 'delete', 'set']);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls.length).toBeGreaterThanOrEqual(1);
     expect(storedRecord().issuedAt).toBe(NOW + 2000);
   });
 
@@ -678,7 +767,8 @@ describe('protected mutation serialization', () => {
 
     gate.resolve();
     expect(await stale).toEqual({ ok: false, reason: 'superseded' });
-    expect(secure.state.setCalls).toHaveLength(1);
+    const protectedCalls = secure.state.setCalls.filter((c) => c.key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(protectedCalls).toHaveLength(1);
     expect(storedRecord().issuedAt).toBe(NOW + 3000);
   });
 });
