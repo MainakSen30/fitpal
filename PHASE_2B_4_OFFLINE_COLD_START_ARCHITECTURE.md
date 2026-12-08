@@ -35,6 +35,7 @@ Where platform documentation could not settle a behavior, it is marked `[U]` rat
 | v6 | 2026-12-08 | 2B.4.4.2 route-boundary remediation: removed the unused/ungated `offline-workout` Expo Router route and Stack registration. Offline recovery is rendered only by `SessionGate` on the exact `error(network)` session state; no independently registered Expo Router route exists. Added regression coverage for the boundary. |
 | v7 | 2026-12-08 | 2B.4.5 coordinator-level local authorization enforcement: `mutate()` no longer accepts the local owner record as authorization. Server-authenticated operations keep the existing queue and send rules; the no-session path requires a live in-memory capability bound to the owner and workout, exposes only `readRestrictedDraft`, and rejects every mutation without persisting, queuing or calling the API. Added capability/expiry/invalidation/race/API-isolation tests. |
 | v8 | 2026-12-08 | 2B.4.6 restricted offline container/read-only UI: `OfflineWorkoutScreen` wires the live recovery-session capability into a coordinator `getRestrictedCapability` provider (null when not unlocked), reads only through `readRestrictedDraft`, renders persisted workout snapshot read-only, and clears on lock/background/unmount/stale read. No mutation controls, no API/session/replay. |
+| v9 | 2026-12-08 | 2B.4.7 durable per-user revocation: explicit logout now durably revokes offline workout authorization for the target user before remote session revocation. A per-user non-protected epoch marker (`fitpal.offline-workout-auth-epoch.v1.<encoded userId>`, schemaVersion 1, active/revoked, epoch number, UUID generation, updatedAt) is the durable authority gate; v2 protected auth records carry `authorizationEpoch` + `authorizationGeneration` and are fail-closed on missing/unreadable/invalid/revoked/mismatched markers. Legacy v1 protected records (no epoch binding) are fail-closed. Provisioning writes/advances an active marker before writing a new protected record and rolls marker back to revoked on stale/race/write failure. Logout invalidates in-memory capability, writes verified revoked marker, clears owner only when proven same-user, then attempts user-scoped protected-record deletion only when record owner can be inspected and matches target; deletion failure is non-fatal only after verified revocation. Drafts are never deleted. Physical SecureStore/biometric/device behavior remains unverified. |
 ---
 
 ## 0. Preflight
@@ -613,13 +614,17 @@ Proposed safe lifecycle (`[P]`, requires approval because it changes logout sema
 
 This ensures a protected record cannot remain *usable* after logout merely because cleanup could not access it. `[P]`
 
-### 9.3.1 Durable revocation limitation (2B.4.3)
+### 9.3.1 Durable revocation (2B.4.7)
 
-`clearOfflineWorkoutAuthorizationRecord()` invalidates the generation synchronously and then attempts to delete the fixed key. From 2B.4.3.2 the delete is serialized behind any in-flight protected write, and provisioning started after the clear is ordered after the delete, so an older in-flight write cannot resurrect a cleared record. **Deletion itself can still fail while the protected record remains.** In that case revocation is in-memory only: the next restart/re-unlock can read the surviving record again, because there is no durable tombstone or revocation epoch in this phase. `[P]` + `[D]`
+The 2B.4.3/2B.4.3.2 limitation is closed by a durable per-user epoch marker. `[C]` (code/tests in this pass; device behavior `[U]`)
 
-- 2B.4.3 does **not** claim durable revocation, and provisioning does not silently re-provision over a possibly uncleared record.
-- The smallest safe contract for the lifecycle phase is an owner-scoped, non-protected authorization epoch (or tombstone) written before the protected delete; a surviving record is then rejected whenever the epoch no longer matches, even if deletion failed. That is a separate store and needs explicit approval.
-- Until then, callers must treat `clearOfflineWorkoutAuthorizationRecord` as "best-effort delete, guaranteed in-memory invalidation" and must not promise the user removal after restart.
+- **Protected record (v2, fixed key `fitpal.offline-workout-auth.v1`):** schemaVersion 2, `userId`, `workoutId`, `issuedAt`, `expiresAt`, `authorizationEpoch` (positive int), `authorizationGeneration` (UUID). Legacy v1 records without epoch binding are rejected as `legacy-authorization-record`. `[C]`
+- **Durable epoch marker (per-user key `fitpal.offline-workout-auth-epoch.v1.<encoded userId>`):** schemaVersion 1, `userId`, `epoch`, `authorizationGeneration` (UUID), `state` (`active` | `revoked`), `updatedAt`. Read/parse is strict and fail-closed; malformed/unreadable/cross-user/missing marker blocks unlock. `[C]`
+- **Provisioning (explicit authenticated opt-in only):** reads marker; if missing or revoked, creates next epoch with a fresh random UUID generation and writes marker as `active` (write + read-back verification) before writing the protected v2 record bound to that epoch/generation. A stale/race or protected-write failure rolls marker back to `revoked` (best effort) and returns failure. Missing marker is never treated as reusable implicit authority. `[C]`
+- **Unlock/evaluation:** requires active marker for record user; requires `authorizationEpoch` and `authorizationGeneration` equality; missing/unreadable/invalid/revoked/mismatch => denied fail-closed. No API/session mutation. `[C]`
+- **Explicit logout / durable revoke (`revokeOfflineWorkoutAuthorizationForUser`):** invalidates in-memory capability first; sets per-user revocation-in-progress barrier; writes verified `revoked` epoch marker (fresh generation, epoch advanced when prior marker exists); clears local draft owner only when stored owner is absent or proven same-user (mismatch/unreadable/invalid owner => no cross-user clear/delete); attempts protected-record deletion only when the fixed-key record can be inspected and parsed userId matches target (missing/already absent = complete; malformed/uninspectable/other-user => no blind delete). Protected-record delete failure is non-fatal only after verified revocation marker write. Drafts are never deleted. `[C]`
+- **`clearOfflineWorkoutAuthorizationRecord()`** remains in-memory invalidation + best-effort protected delete for non-durable flows; it is not the logout durability contract. `[C]`
+- **Remaining limits:** physical SecureStore/biometric prompt/delete behavior and real restart behavior are unverified `[U]`. If protected record cannot be inspected because SecureStore read requires unavailable biometric auth, durable revocation still holds (marker revoked) but physical protected-record deletion may remain until a later inspectable path; this does not reactivate authority. No multi-record index; fixed protected key still means one protected record slot globally, but marker binding prevents cross-user/same-user stale reuse. `[U]`
 
 ### 9.4 Race and generation rules
 
@@ -865,14 +870,14 @@ Do not invent a secure monotonic solution. None is available with current depend
 - **Tests:** `src/lib/offline-recovery-read.test.ts` (6) covers live-capability-only read, locked/denied no-read, lock clears pending read, stale older read discarded after newer unlock/read, safe missing-draft error, invalidation during read locks/clears. Existing recovery/coordinator/auth/route-boundary suites remain green.
 - **Not implemented here:** mutation/replay/reconciliation, logout/durable revocation (2B.4.7), physical-device validation (2B.4.8), Phase 2C.
 
-### 2B.4.7 — Logout and account-switch cleanup
+### 2B.4.7 — Logout and account-switch cleanup (implemented 2026-12-08)
 
-- **Scope:** protected delete attempt, owner clear/epoch rotation, `cleanup-failed` reporting, generation-safe races.
-- **Files:** `profileLogout.ts`, `logout.ts` (optional action), tests.
-- **Tests:** race tests; cleanup-failed; Rest Timer regression.
-- **Acceptance:** surviving protected record is unusable after logout; Rest Timer unchanged.
-- **Risks:** security-sensitive; separate approval.
-- **Rollback:** remove cleanup action.
+- **Scope implemented:** durable per-user offline-auth revocation on explicit profile logout, user-scoped owner clear, user-scoped protected-record delete attempt, cleanup-failed reporting, generation/race-safe in-memory invalidation. No draft deletion, no session/auth/token semantic changes, no 2B.4.8/2C.
+- **Files:** `offline-workout-authorization.ts`, `offline-workout-authorization-storage.ts`, `workout-draft-owner.ts`, `profileLogout.ts`, `useProfileData.ts` (copy), focused tests.
+- **Mechanism:** `profileLogout.ts` runs `revokeOfflineWorkoutAuthorizationForUser(currentUserId)` before remote revocation and before/with existing Rest Timer cleanup ordering preserved by `logout.ts` cleanup-before-remote-revocation contract. Revocation writes a verified revoked epoch marker for the target user, invalidates in-memory capabilities, clears same-user owner only, then best-effort deletes the fixed protected record only when its parsed owner matches the target user.
+- **Tests:** model/storage/provisioning/logout wiring/regression suites updated (v2 epoch-bound records, legacy-v1 fail-closed, missing/revoked/mismatched marker fail-closed, same-user re-login no-reactivation, different-user isolation, protected-delete user-scope, revocation-in-progress/race guard). Full mobile tests, typecheck, Biome/lint run in this pass (see final report).
+- **Acceptance (code/test):** surviving protected record is unusable after logout because revoked epoch marker is durable and required; old record cannot be reactivated by same-user login/owner recreation; draft remains stored. `[C]` (physical device behavior `[U]`).
+- **Risks/limits:** physical SecureStore delete/auth prompt behavior unverified; protected record may remain physically present when unreadable/uninspectable but is durably revoked by marker; no tombstone index beyond per-user marker.
 
 ### 2B.4.8 — Physical-device validation
 
@@ -893,7 +898,7 @@ Phase 2C remains out of scope.
 | 3 | Expiry window | 1 h / 24 h / 7 d | 7 d as **product policy only** | `[O]` |
 | 4 | Re-lock on background | Never / N minutes / immediate | Immediate | `[O]` |
 | 5 | Enrollment mode | Auto vs opt-in | Opt-in | `[O]` |
-| 6 | Logout cleanup | Keep vs clear owner + attempt delete | Clear owner + attempt delete | `[O]` |
+| 6 | Logout cleanup | Keep vs clear owner + attempt delete | Clear owner + attempt delete + durable per-user revocation marker (implemented 2B.4.7; device validation pending) | `[C]` / `[U]` |
 | 7 | Draft at-rest encryption | Plaintext vs encrypt | Decide later; no secrets today | `[O]` |
 | 8 | Add `expo-local-authentication` | Yes/No | **No** for core; optional for UX only | `[O]` |
 | 9 | 5xx handling | Deny vs separate policy | Deny offline by default | `[O]` |
@@ -913,7 +918,7 @@ If decision 1 is "no", this report becomes the documented rationale for Option D
 - **Clock tampering is unsolvable locally.** Seven days is policy, not proof. `[U]`
 - **No device-credential fallback** with the installed SecureStore API. Devices without biometrics cannot use offline recovery under the recommended design. `[D]` + `[O]`
 - **Deletion semantics are not fully documented** (iOS) and may prompt (Android). Logout must rely on the owner-clear fail-safe, not on deletion success. `[D]` + `[U]`
-- **2B.4.3 revocation is not durable.** If protected deletion fails, a surviving record can be re-read after restart; see §9.3.1 for the proposed epoch/tombstone contract. `[P]` + `[D]`
+- **2B.4.7 durable revocation (code/test).** Explicit logout writes a verified per-user revoked epoch marker before relying on protected-record deletion; unlock/provisioning fail closed on missing/revoked/mismatched markers and legacy v1 records. A physically surviving protected record should not reactivate authority after logout/restart. Physical SecureStore/biometric deletion/read behavior remains unverified. `[C]` + `[U]`
 - **M1 stale-record persistence (carried into 2B.4.4).** An older provisioning write can land, then a newer attempt can fail; the older attempt returns `superseded` while its protected record remains. Route access never relies on provisioning results and always performs the real protected unlock, but copy or logic must not infer "no record" from a failed/superseded attempt. `[P]`
 - **Restricted-route isolation is application-level.** It keeps tabs and API screens unmounted for this code path; it is not a sandbox against arbitrary same-runtime code. `[P]`
 - **Coordinator enforcement and restricted read-only UI are wired (2B.4.5/2B.4.6).** The screen passes the live in-memory capability only while unlocked; the coordinator rejects restricted mutations and validates restricted reads. `createDefaultWorkoutMutationCoordinator` still omits `getRestrictedCapability` by default, so unrelated callers fail closed. The restricted UI renders no mutation controls and makes no API/session calls. `[P]`
@@ -937,7 +942,7 @@ Phase 2C must not begin until all hold:
 2. No owner-only local mutation path can bypass the coordinator capability. `[C]` Coordinator-level gap closed and tested in 2B.4.5; end-to-end restricted UI wiring and device validation remain.
 3. API requests and replay are impossible in restricted mode, proven by tests.
 4. Account isolation passes tests.
-5. Logout and stale-unlock race tests pass; a protected record is unusable after logout.
+5. Logout and stale-unlock race tests pass; a protected record is unusable after logout (2B.4.7 durable epoch marker implemented in code/tests; physical-device verification still required).
 6. Device-specific SecureStore behavior (prompt, deletion, enrollment invalidation) is verified on iOS and Android.
 7. iOS and Android device testing passes.
 8. Online authentication, workout and Rest Timer behavior remain intact.
