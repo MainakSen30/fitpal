@@ -1,6 +1,7 @@
-import * as SecureStore from 'expo-secure-store';
-import { session } from './session';
-import { createWorkoutDraftStorage } from './workout-draft-storage';
+import * as SecureStore from "expo-secure-store";
+import { secureRandomUUID } from "./secure-random-uuid";
+import { session } from "./session";
+import { createWorkoutDraftStorage } from "./workout-draft-storage";
 
 /**
  * Production wiring for the single provisioning entry point. This module is
@@ -10,15 +11,28 @@ import { createWorkoutDraftStorage } from './workout-draft-storage';
  */
 export function createProvisioningDependencies() {
   const secureStore = {
-    getItemAsync: (key: string, options?: { requireAuthentication?: boolean; authenticationPrompt?: string }) =>
-      SecureStore.getItemAsync(key, options),
+    getItemAsync: (
+      key: string,
+      options?: {
+        requireAuthentication?: boolean;
+        authenticationPrompt?: string;
+      },
+    ) => SecureStore.getItemAsync(key, options),
     setItemAsync: (
       key: string,
       value: string,
-      options?: { requireAuthentication?: boolean; authenticationPrompt?: string },
+      options?: {
+        requireAuthentication?: boolean;
+        authenticationPrompt?: string;
+      },
     ) => SecureStore.setItemAsync(key, value, options),
-    deleteItemAsync: (key: string, options?: { requireAuthentication?: boolean; authenticationPrompt?: string }) =>
-      SecureStore.deleteItemAsync(key, options),
+    deleteItemAsync: (
+      key: string,
+      options?: {
+        requireAuthentication?: boolean;
+        authenticationPrompt?: string;
+      },
+    ) => SecureStore.deleteItemAsync(key, options),
   };
 
   return {
@@ -28,6 +42,7 @@ export function createProvisioningDependencies() {
     ownerStore: secureStore,
     draftStorage: createWorkoutDraftStorage(),
     canUseBiometrics: () => SecureStore.canUseBiometricAuthentication(),
+    randomUUID: secureRandomUUID,
     now: () => Date.now(),
   };
 }
