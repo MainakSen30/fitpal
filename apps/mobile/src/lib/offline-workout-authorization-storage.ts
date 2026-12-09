@@ -226,11 +226,14 @@ function mapDenial(
 const issuedCapabilities = new WeakSet<object>();
 let authorizationGeneration = 0;
 let unlockSequence = 0;
-// Provisioning is separately sequenced from capability issuance: a newer
-// attempt or an invalidation supersedes an in-flight attempt, and provisioning
-// never mints a capability.
-let provisionSequence = 0;
+// Provisioning attempts are ordered globally at the entry point, then resolved
+// per user inside the workflow: a newer attempt only supersedes older attempts
+// for the same user. Explicit global invalidation (lock/account switch) uses
+// `provisionEpoch` to supersede every in-flight attempt.
+let provisionAttemptSequence = 0;
 let provisionEpoch = 0;
+const latestProvisionAttemptByUser = new Map<string, number>();
+const provisioningInvalidationByUser = new Map<string, number>();
 
 /** Per-user in-process lifecycle gates. Not durable and not cross-runtime. */
 const revocationInProgressUsers = new Set<string>();
@@ -251,14 +254,12 @@ const userLifecycleTails = new Map<string, Promise<void>>();
  */
 let protectedMutationTail: Promise<void> = Promise.resolve();
 let protectedKeyVersion = 0;
-let authLifecycleVersion = 0;
 
-function bumpAuthLifecycleVersion(): void {
-  authLifecycleVersion += 1;
-}
-
-function currentAuthLifecycleVersion(): number {
-  return authLifecycleVersion;
+function bumpProvisioningInvalidation(userId: string): void {
+  provisioningInvalidationByUser.set(
+    userId,
+    (provisioningInvalidationByUser.get(userId) ?? 0) + 1,
+  );
 }
 
 function enqueueProtectedMutation<T>(
@@ -315,8 +316,8 @@ function enqueueUserLifecycle<T>(
 
 /**
  * Tokenized per-user barriers prevent an old finally block from releasing a newer
- * operation's barrier. Revocation also increments provisionSequence to supersede
- * in-flight provisioning attempts for the same user.
+ * operation's barrier. Revocation supersedes only that user's in-flight
+ * provisioning; global invalidation stays a separate concern.
  */
 let lifecycleBarrierToken = 0;
 const revocationBarrierTokens = new Map<string, number>();
@@ -326,9 +327,10 @@ function beginRevocationBarrier(userId: string): number {
   const token = ++lifecycleBarrierToken;
   revocationInProgressUsers.add(userId);
   revocationBarrierTokens.set(userId, token);
-  // Supersede any in-flight provisioning attempt so it cannot report success.
-  provisionSequence += 1;
-  bumpAuthLifecycleVersion();
+  // Supersede in-flight provisioning for this user only. A revocation for one
+  // user must not turn another user's successfully activated provisioning into
+  // `superseded`.
+  bumpProvisioningInvalidation(userId);
   return token;
 }
 
@@ -586,16 +588,20 @@ export function isValidOfflineWorkoutAuthorizationCapability(
   return true;
 }
 
+/** Invalidates issued capabilities without superseding provisioning. */
+function invalidateIssuedCapabilities(): void {
+  authorizationGeneration += 1;
+  unlockSequence += 1;
+}
+
 /** Invalidates every issued capability (background/logout/account switch/replace/disable). */
 export function invalidateOfflineWorkoutAuthorization(): {
   status: "invalidated";
   generation: number;
 } {
-  authorizationGeneration += 1;
-  unlockSequence += 1;
+  invalidateIssuedCapabilities();
+  // Global invalidation also supersedes every in-flight provisioning attempt.
   provisionEpoch += 1;
-  provisionSequence += 1;
-  bumpAuthLifecycleVersion();
   return { status: "invalidated", generation: authorizationGeneration };
 }
 
@@ -870,6 +876,122 @@ async function readProtectedAuthorizationRecordRaw(
 }
 
 /**
+ * Remove the fixed protected record only when it is provably this user's and
+ * this provisioning generation's record. Callers must already hold the global
+ * protected-key critical section. Returns a verified outcome where possible.
+ */
+async function removeProtectedRecordForAuthorizationGeneration(
+  secureStore: OfflineWorkoutAuthSecureStoreLike,
+  userId: string,
+  authorizationGeneration: string,
+): Promise<
+  | "deleted"
+  | "absent"
+  | "skipped-other-user"
+  | "skipped-other-generation"
+  | "uninspectable"
+  | "delete-failed"
+  | "delete-unverified"
+> {
+  const read = await readProtectedAuthorizationRecordRaw(secureStore);
+  if (!read.ok) return "uninspectable";
+  if (read.raw === null) return "absent";
+  const parsed = parseOfflineWorkoutAuthorizationRecord(read.raw);
+  if (!parsed.ok) return "uninspectable";
+  if (parsed.record.userId !== userId) return "skipped-other-user";
+  if (parsed.record.authorizationGeneration !== authorizationGeneration)
+    return "skipped-other-generation";
+  try {
+    await secureStore.deleteItemAsync(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+  } catch {
+    return "delete-failed";
+  }
+  const after = await readProtectedAuthorizationRecordRaw(secureStore);
+  // Delete resolved, but the slot could not be read back: do not claim a
+  // verified tombstone. Marker verification may still make the attempt safe.
+  if (!after.ok) return "delete-unverified";
+  if (after.raw === null) return "deleted";
+  const afterParsed = parseOfflineWorkoutAuthorizationRecord(after.raw);
+  if (
+    afterParsed.ok &&
+    afterParsed.record.userId === userId &&
+    afterParsed.record.authorizationGeneration === authorizationGeneration
+  ) {
+    return "delete-failed";
+  }
+  // Absent, replaced by another user/generation, or uninspectable after a
+  // successful delete: this attempt's record is no longer present.
+  return "deleted";
+}
+
+/**
+ * Ambiguous-activation / late-supersession recovery. Revokes this attempt's
+ * marker (never a newer generation's) and removes only this attempt's protected
+ * record, then verifies that at least one of the two boundaries is provably
+ * non-authorizing. Callers must already hold the global protected-key critical
+ * section.
+ *
+ * This is deliberately best-effort: missing marker, absent record, a newer
+ * generation, or a verified revocation/deletion all count as safe. Only when
+ * neither boundary can be proven safe does this report failure, which callers
+ * must surface as an indeterminate cleanup failure rather than "inactive".
+ */
+async function revokeProvisioningAttemptLocked(opts: {
+  secureStore: OfflineWorkoutAuthSecureStoreLike;
+  userId: string;
+  authorizationGeneration: string;
+  now: number;
+}): Promise<{ safe: boolean }> {
+  let markerSafe = false;
+
+  const epochRead = await readEpochRecord(opts.secureStore, opts.userId);
+  if (epochRead.ok) {
+    const current = epochRead.record;
+    if (
+      !current ||
+      current.authorizationGeneration !== opts.authorizationGeneration ||
+      current.state === "revoked"
+    ) {
+      markerSafe = true;
+    } else {
+      const generationId = createAuthorizationGenerationId();
+      const revoked = generationId
+        ? makeRevokedEpochRecord(opts.userId, current, opts.now, generationId)
+        : null;
+      if (revoked) {
+        const written = await writeEpochRecord(opts.secureStore, revoked);
+        if (written.ok) markerSafe = true;
+      }
+    }
+  }
+
+  // Re-read to verify the marker is not still authorizing (active/pending) for
+  // this attempt's generation.
+  const verify = await readEpochRecord(opts.secureStore, opts.userId);
+  markerSafe = verify.ok
+    ? !(
+        verify.record &&
+        verify.record.authorizationGeneration ===
+          opts.authorizationGeneration &&
+        (verify.record.state === "active" || verify.record.state === "pending")
+      )
+    : false;
+
+  const recordResult = await removeProtectedRecordForAuthorizationGeneration(
+    opts.secureStore,
+    opts.userId,
+    opts.authorizationGeneration,
+  );
+  const recordSafe =
+    recordResult === "deleted" ||
+    recordResult === "absent" ||
+    recordResult === "skipped-other-user" ||
+    recordResult === "skipped-other-generation";
+
+  return { safe: markerSafe || recordSafe };
+}
+
+/**
  * User-scoped compare-and-delete for the fixed protected key.
  * Inspection and deletion run inside the same global protected-key critical section.
  * Never deletes another user's record, and never blindly deletes malformed/unreadable records.
@@ -905,7 +1027,9 @@ export async function clearOfflineWorkoutAuthorizationRecordForUser(deps: {
     };
   }
   // In-memory invalidation is immediate; protected-key mutation is serialized.
-  invalidateOfflineWorkoutAuthorization();
+  // This is user-scoped: it supersedes only this user's in-flight provisioning.
+  invalidateIssuedCapabilities();
+  bumpProvisioningInvalidation(deps.userId);
   return enqueueProtectedMutation(async () => {
     const read = await readProtectedAuthorizationRecordRaw(deps.secureStore);
     if (!read.ok) {
@@ -976,7 +1100,9 @@ export async function revokeOfflineWorkoutAuthorizationForUser(
   }
 
   // Immediate in-process fail-closed barrier before queueing durable work.
-  invalidateOfflineWorkoutAuthorization();
+  // Capability invalidation is global/conservative; provisioning supersession is
+  // per-user so another user's successful attempt is not misreported.
+  invalidateIssuedCapabilities();
   const barrierToken = beginRevocationBarrier(userId);
 
   return enqueueUserLifecycle(userId, async () => {
@@ -1027,7 +1153,9 @@ export async function revokeOfflineWorkoutAuthorizationForUser(
         };
       }
       if (ownerResult.kind === "mismatch") {
-        return { ok: false, reason: "owner-mismatch" };
+        // Durable revocation is already verified. A different user's owner record
+        // must not be deleted, but this is no longer a sign-out blocker: offline
+        // authority is already non-authorizing. Continue to protected cleanup.
       }
 
       // Protected-record deletion is non-fatal only after verified revocation.
@@ -1116,6 +1244,7 @@ export type OfflineWorkoutProvisioningFailure =
   | "invalid-draft"
   | "invalid-clock"
   | "write-failed"
+  | "cleanup-failed"
   | "write-auth-cancelled"
   | "write-biometric-unavailable";
 
@@ -1205,23 +1334,31 @@ function mapProvisioningDenial(
  */
 async function runProvisioningWorkflow(
   deps: ProvisioningDependencies,
-  seq: number,
+  attempt: number,
   epoch: number,
 ): Promise<OfflineWorkoutProvisioningResult> {
   const startUserId = currentServerUserId(deps.session);
   if (!startUserId) return { ok: false, reason: "not-server-authenticated" };
 
-  const lifecycleVersionAtStart = currentAuthLifecycleVersion();
+  // Resolve the global attempt order per user: only a newer attempt for the same
+  // user supersedes this one. An older attempt that reaches the workflow after a
+  // newer one must not overwrite the newer marker or report success.
+  const latestAttempt = latestProvisionAttemptByUser.get(startUserId) ?? 0;
+  if (attempt > latestAttempt)
+    latestProvisionAttemptByUser.set(startUserId, attempt);
+  const invalidationAtStart =
+    provisioningInvalidationByUser.get(startUserId) ?? 0;
   const isStale = () =>
-    seq !== provisionSequence ||
+    (latestProvisionAttemptByUser.get(startUserId) ?? 0) !== attempt ||
     epoch !== provisionEpoch ||
     currentServerUserId(deps.session) !== startUserId ||
     revocationInProgressUsers.has(startUserId) ||
-    currentAuthLifecycleVersion() !== lifecycleVersionAtStart;
+    (provisioningInvalidationByUser.get(startUserId) ?? 0) !==
+      invalidationAtStart;
 
   // Only a revocation blocks entry here. A same-user provisioning already in
   // flight must NOT fail-fast: this attempt queues behind it on the per-user
-  // lifecycle tail and supersedes it via provisionSequence instead.
+  // lifecycle tail and supersedes it via the per-user attempt order instead.
   if (revocationInProgressUsers.has(startUserId)) {
     return { ok: false, reason: "superseded" };
   }
@@ -1330,6 +1467,14 @@ async function runProvisioningWorkflow(
       if (!created.ok)
         return { ok: false, reason: mapProvisioningDenial(created.reason) };
 
+      const cleanupAttempt = () =>
+        revokeProvisioningAttemptLocked({
+          secureStore: deps.secureStore,
+          userId: startUserId,
+          authorizationGeneration: pendingEpoch.authorizationGeneration,
+          now,
+        });
+
       const provisioned =
         await enqueueProtectedMutation<OfflineWorkoutProvisioningResult>(
           async () => {
@@ -1347,17 +1492,10 @@ async function runProvisioningWorkflow(
               return { ok: false, reason: "write-failed" };
 
             if (isStale() || revocationInProgressUsers.has(startUserId)) {
-              const rollback = makeRevokedEpochRecord(
-                startUserId,
-                pendingEpoch,
-                now,
-                createAuthorizationGenerationId() ??
-                  pendingEpoch.authorizationGeneration,
-              );
-              if (!rollback) return { ok: false, reason: "write-failed" };
-              const rb = await writeEpochRecord(deps.secureStore, rollback);
-              if (!rb.ok) return { ok: false, reason: "write-failed" };
-              return { ok: false, reason: "superseded" };
+              const cleanup = await cleanupAttempt();
+              return cleanup.safe
+                ? { ok: false, reason: "superseded" }
+                : { ok: false, reason: "cleanup-failed" };
             }
 
             // 2) Write protected record while marker is pending (not usable).
@@ -1366,18 +1504,8 @@ async function runProvisioningWorkflow(
               created.record,
             );
             if (!written.ok) {
-              const rollbackGen =
-                createAuthorizationGenerationId() ??
-                pendingEpoch.authorizationGeneration;
-              const rollback = makeRevokedEpochRecord(
-                startUserId,
-                pendingEpoch,
-                now,
-                rollbackGen,
-              );
-              if (!rollback) return { ok: false, reason: "write-failed" };
-              const rb = await writeEpochRecord(deps.secureStore, rollback);
-              if (!rb.ok) return { ok: false, reason: "write-failed" };
+              const cleanup = await cleanupAttempt();
+              if (!cleanup.safe) return { ok: false, reason: "cleanup-failed" };
               if (written.reason === "auth-cancelled-or-rejected") {
                 return { ok: false, reason: "write-auth-cancelled" };
               }
@@ -1387,79 +1515,34 @@ async function runProvisioningWorkflow(
               return { ok: false, reason: "write-failed" };
             }
 
-            // 3) A session switch or revocation during the protected write must never report success.
+            // 3) A session switch, revocation or newer attempt during the protected
+            // write must never report success. Tombstone our exact generation only.
             if (isStale() || revocationInProgressUsers.has(startUserId)) {
-              const rollbackGen =
-                createAuthorizationGenerationId() ??
-                pendingEpoch.authorizationGeneration;
-              const rollback = makeRevokedEpochRecord(
-                startUserId,
-                pendingEpoch,
-                now,
-                rollbackGen,
-              );
-              if (!rollback) return { ok: false, reason: "write-failed" };
-              const rb = await writeEpochRecord(deps.secureStore, rollback);
-              if (!rb.ok) return { ok: false, reason: "write-failed" };
-              // Best-effort delete of OUR record only: never remove another user's
-              // protected record even though we hold the global critical section.
-              try {
-                const current = await readProtectedAuthorizationRecordRaw(
-                  deps.secureStore,
-                );
-                if (current.ok && current.raw !== null) {
-                  const currentParsed = parseOfflineWorkoutAuthorizationRecord(
-                    current.raw,
-                  );
-                  if (
-                    currentParsed.ok &&
-                    currentParsed.record.userId === startUserId
-                  ) {
-                    await deps.secureStore.deleteItemAsync(
-                      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
-                    );
-                  }
-                }
-              } catch {
-                /* best effort; revoked marker already fails closed */
-              }
-              return { ok: false, reason: "superseded" };
+              const cleanup = await cleanupAttempt();
+              return cleanup.safe
+                ? { ok: false, reason: "superseded" }
+                : { ok: false, reason: "cleanup-failed" };
             }
 
             // 4) Activate marker only after protected record write succeeded.
             const active = makeActiveEpochRecordFromPending(pendingEpoch, now);
             const activated = await writeEpochRecord(deps.secureStore, active);
             if (!activated.ok) {
-              // Ambiguous/failed activation: fail closed by revoking marker. Do not report success.
-              const rollbackGen =
-                createAuthorizationGenerationId() ??
-                pendingEpoch.authorizationGeneration;
-              const rollback = makeRevokedEpochRecord(
-                startUserId,
-                pendingEpoch,
-                now,
-                rollbackGen,
-              );
-              if (rollback) {
-                const rb = await writeEpochRecord(deps.secureStore, rollback);
-                if (!rb.ok) return { ok: false, reason: "write-failed" };
-              }
-              return { ok: false, reason: "write-failed" };
+              // A failed write may still have persisted the active marker. Revoke
+              // and tombstone this exact generation, then verify. If neither can be
+              // proven non-authorizing, report an indeterminate cleanup failure.
+              const cleanup = await cleanupAttempt();
+              return cleanup.safe
+                ? { ok: false, reason: "write-failed" }
+                : { ok: false, reason: "cleanup-failed" };
             }
 
             // Final consistency check: do not report success if lifecycle changed.
             if (isStale() || revocationInProgressUsers.has(startUserId)) {
-              const rollbackGen =
-                createAuthorizationGenerationId() ??
-                pendingEpoch.authorizationGeneration;
-              const rollback = makeRevokedEpochRecord(
-                startUserId,
-                active,
-                now,
-                rollbackGen,
-              );
-              if (rollback) await writeEpochRecord(deps.secureStore, rollback);
-              return { ok: false, reason: "superseded" };
+              const cleanup = await cleanupAttempt();
+              return cleanup.safe
+                ? { ok: false, reason: "superseded" }
+                : { ok: false, reason: "cleanup-failed" };
             }
 
             return {
@@ -1470,15 +1553,22 @@ async function runProvisioningWorkflow(
           },
         );
 
-      // Result consistency: a revocation barrier raised while the protected
-      // mutation was queued or completing must win over a success claim. The
-      // durable marker may already read active, but authorization is not
-      // currently enabled, so report superseded instead of ok.
-      if (
-        provisioned.ok &&
-        (isStale() || revocationInProgressUsers.has(startUserId))
-      ) {
-        return { ok: false, reason: "superseded" };
+      // Result consistency: a revocation/attempt change raised while the protected
+      // mutation was queued or completing must win over a success claim. Revoke and
+      // tombstone this exact attempt before calling it superseded; when that cannot
+      // be verified, report the indeterminate cleanup failure instead.
+      if (provisioned.ok && isStale()) {
+        const cleanup = await enqueueProtectedMutation(() =>
+          revokeProvisioningAttemptLocked({
+            secureStore: deps.secureStore,
+            userId: startUserId,
+            authorizationGeneration: pendingEpoch.authorizationGeneration,
+            now,
+          }),
+        );
+        return cleanup.safe
+          ? { ok: false, reason: "superseded" }
+          : { ok: false, reason: "cleanup-failed" };
       }
       return provisioned;
     } finally {
@@ -1494,9 +1584,10 @@ async function runProvisioningWorkflow(
  * This is an application-level boundary, not a same-runtime security boundary.
  */
 export async function enableOfflineWorkoutAuthorization(): Promise<OfflineWorkoutProvisioningResult> {
-  // Sequence is claimed synchronously so a newer invocation supersedes an older
-  // in-flight attempt even while dependencies are still loading.
-  const seq = ++provisionSequence;
+  // Order is claimed synchronously so attempts stay ordered even while
+  // dependencies are still loading. The order is resolved per user inside the
+  // workflow so one user's attempt cannot supersede another user's.
+  const attempt = ++provisionAttemptSequence;
   const epoch = provisionEpoch;
 
   // Loaded inside the entry so importing this module never pulls native
@@ -1505,7 +1596,11 @@ export async function enableOfflineWorkoutAuthorization(): Promise<OfflineWorkou
     "./offline-workout-authorization-production-deps"
   );
 
-  return runProvisioningWorkflow(createProvisioningDependencies(), seq, epoch);
+  return runProvisioningWorkflow(
+    createProvisioningDependencies(),
+    attempt,
+    epoch,
+  );
 }
 
 /**
@@ -1515,9 +1610,12 @@ export async function enableOfflineWorkoutAuthorization(): Promise<OfflineWorkou
 export function _resetOfflineWorkoutAuthorizationAdapterForTests(): void {
   authorizationGeneration = 0;
   unlockSequence = 0;
-  provisionSequence = 0;
+  provisionAttemptSequence = 0;
   provisionEpoch = 0;
+  latestProvisionAttemptByUser.clear();
+  provisioningInvalidationByUser.clear();
   protectedMutationTail = Promise.resolve();
+  protectedKeyVersion = 0;
   revocationInProgressUsers.clear();
   provisioningInProgressUsers.clear();
   userLifecycleTails.clear();
