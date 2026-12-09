@@ -32,7 +32,10 @@ export type OfflineWorkoutAuthorizationRecord = Readonly<{
   authorizationGeneration: string;
 }>;
 
-export type OfflineWorkoutAuthorizationEpochState = "active" | "revoked";
+export type OfflineWorkoutAuthorizationEpochState =
+  | "active"
+  | "revoked"
+  | "pending";
 
 export type OfflineWorkoutAuthorizationEpochRecord = Readonly<{
   schemaVersion: 1;
@@ -281,7 +284,11 @@ export function parseOfflineWorkoutAuthorizationEpochRecord(
   if (!isSafeEpoch(value.epoch)) return invalid("revocation-state-invalid");
   if (!isUuid(value.authorizationGeneration))
     return invalid("revocation-state-invalid");
-  if (value.state !== "active" && value.state !== "revoked")
+  if (
+    value.state !== "active" &&
+    value.state !== "revoked" &&
+    value.state !== "pending"
+  )
     return invalid("revocation-state-invalid");
   if (!isSafeTimestamp(value.updatedAt))
     return invalid("revocation-state-invalid");
@@ -384,9 +391,7 @@ export function resolveOfflineWorkoutRecovery(
   return { recoverable: false, reason: "completed-finalized" };
 }
 
-function resolveDraftWorkoutId(
-  draft: unknown,
-):
+function resolveDraftWorkoutId(draft: unknown):
   | { ok: true; workoutId: string }
   | {
       ok: false;
@@ -618,6 +623,8 @@ export function evaluateOfflineWorkoutAuthorization(input: {
     return { status: "denied", reason: "revocation-state-invalid" };
   if (marker.state === "revoked")
     return { status: "denied", reason: "revocation-state-revoked" };
+  if (marker.state === "pending")
+    return { status: "denied", reason: "revocation-state-invalid" };
   if (marker.epoch !== parsed.record.authorizationEpoch) {
     return { status: "denied", reason: "authorization-epoch-mismatch" };
   }
