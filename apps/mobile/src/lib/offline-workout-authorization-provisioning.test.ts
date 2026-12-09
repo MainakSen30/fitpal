@@ -1071,3 +1071,531 @@ describe("protected mutation serialization", () => {
     expect(storedRecord().issuedAt).toBe(NOW + 3000);
   });
 });
+
+const GEN = "11111111-1111-4111-8111-111111111111";
+const GEN2 = "22222222-2222-4222-8222-222222222222";
+
+function activeMarker(
+  userId: string,
+  authorizationGeneration = GEN,
+  epoch = 1,
+) {
+  return {
+    schemaVersion: 1,
+    userId,
+    epoch,
+    authorizationGeneration,
+    state: "active" as const,
+    updatedAt: NOW,
+  };
+}
+
+function marker(userId: string) {
+  return parseOfflineWorkoutAuthorizationEpochRecord(
+    secure.state.values.get(offlineWorkoutAuthEpochStorageKey(userId)),
+    userId,
+  );
+}
+
+describe("ambiguous activation recovery (2B.4.7.4 F1)", () => {
+  it("revokes and tombstones the attempt when activation persisted but verification failed", async () => {
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    const originalGet = secure.store.getItemAsync.bind(secure.store);
+    let epochWrites = 0;
+    let failNextEpochRead = false;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === offlineWorkoutAuthEpochStorageKey(USER)) {
+        epochWrites += 1;
+        await originalSet(key, value, options);
+        // 1 = pending, 2 = active. Simulate a lost read-back after the active
+        // marker was durably persisted.
+        if (epochWrites === 2) failNextEpochRead = true;
+        return;
+      }
+      return originalSet(key, value, options);
+    };
+    secure.store.getItemAsync = async (key, options) => {
+      if (
+        key === offlineWorkoutAuthEpochStorageKey(USER) &&
+        failNextEpochRead
+      ) {
+        failNextEpochRead = false;
+        throw new Error("transient read failure");
+      }
+      return originalGet(key, options);
+    };
+
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "write-failed",
+    });
+    const stored = marker(USER);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.record.state).toBe("revoked");
+    expect(secure.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      false,
+    );
+  });
+
+  it("reports cleanup-failed (not write-failed) when activation may be live and both cleanup boundaries fail", async () => {
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    const originalDelete = secure.store.deleteItemAsync.bind(secure.store);
+    let epochWrites = 0;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === offlineWorkoutAuthEpochStorageKey(USER)) {
+        epochWrites += 1;
+        if (epochWrites === 2) {
+          // Persist active, then fail the write response.
+          await originalSet(key, value, options);
+          throw new Error("activation response lost");
+        }
+        if (epochWrites >= 3) throw new Error("rollback write failed");
+      }
+      return originalSet(key, value, options);
+    };
+    secure.store.deleteItemAsync = async (key, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY)
+        throw new Error("delete failed");
+      return originalDelete(key, options);
+    };
+
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "cleanup-failed",
+    });
+    const stored = marker(USER);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.record.state).toBe("active");
+    expect(secure.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      true,
+    );
+
+    // The indeterminate result is truthful: the durable auth really is usable.
+    const unlocked = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: draft,
+      now: () => NOW,
+    });
+    expect(unlocked.ok).toBe(true);
+  });
+
+  it("never deletes a newer generation's protected record during failed provisioning cleanup", async () => {
+    const newer = record({
+      authorizationEpoch: 2,
+      authorizationGeneration: GEN2,
+      issuedAt: NOW + 1,
+      expiresAt: NOW + 1 + TTL,
+    });
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        // A newer generation wins the fixed slot before read-back.
+        secure.state.values.set(key, JSON.stringify(newer));
+        return;
+      }
+      return originalSet(key, value, options);
+    };
+
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "write-failed",
+    });
+    const kept = JSON.parse(
+      secure.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY) as string,
+    ) as OfflineWorkoutAuthorizationRecord;
+    expect(kept.authorizationGeneration).toBe(GEN2);
+  });
+});
+
+describe("per-user provisioning supersession (2B.4.7.4 F2)", () => {
+  it("another user's revocation does not supersede B's activated provisioning or B's unlock", async () => {
+    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    const entered = deferred();
+    const gate = deferred();
+    draft = makeDraftStorage(
+      { kind: "ok", document: draftDoc({ userId: OTHER_USER }) },
+      { entered, gate },
+    );
+
+    const provisioning = enableOfflineWorkoutAuthorization();
+    await entered.promise;
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: secure.store,
+        ownerStore: secure.store,
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: true });
+
+    gate.resolve();
+    expect(await provisioning).toEqual({
+      ok: true,
+      workoutId: WORKOUT_ID,
+      readOnly: false,
+    });
+
+    const bMarker = marker(OTHER_USER);
+    expect(bMarker.ok).toBe(true);
+    if (bMarker.ok) expect(bMarker.record.state).toBe("active");
+
+    const unlocked = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: makeDraftStorage({
+        kind: "ok",
+        document: draftDoc({ userId: OTHER_USER }),
+      }),
+      now: () => NOW,
+    });
+    expect(unlocked.ok).toBe(true);
+    if (unlocked.ok) {
+      expect(
+        isValidOfflineWorkoutAuthorizationCapability(unlocked.capability, {
+          now: NOW,
+          userId: OTHER_USER,
+          workoutId: WORKOUT_ID,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("post-activation supersession revokes and tombstones before reporting superseded", async () => {
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    let epochWrites = 0;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === offlineWorkoutAuthEpochStorageKey(USER)) {
+        epochWrites += 1;
+        await originalSet(key, value, options);
+        if (epochWrites === 2) {
+          // Global invalidation lands after activation persists but before the
+          // final consistency check observes it.
+          queueMicrotask(() => adapter.invalidateOfflineWorkoutAuthorization());
+        }
+        return;
+      }
+      return originalSet(key, value, options);
+    };
+
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "superseded",
+    });
+    const stored = marker(USER);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.record.state).toBe("revoked");
+    expect(secure.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      false,
+    );
+  });
+
+  it("reports cleanup-failed when a superseded activation cannot be revoked or tombstoned", async () => {
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    const originalDelete = secure.store.deleteItemAsync.bind(secure.store);
+    let epochWrites = 0;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === offlineWorkoutAuthEpochStorageKey(USER)) {
+        epochWrites += 1;
+        if (epochWrites >= 3) throw new Error("rollback write failed");
+        await originalSet(key, value, options);
+        if (epochWrites === 2) {
+          queueMicrotask(() => adapter.invalidateOfflineWorkoutAuthorization());
+        }
+        return;
+      }
+      return originalSet(key, value, options);
+    };
+    secure.store.deleteItemAsync = async (key, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY)
+        throw new Error("delete failed");
+      return originalDelete(key, options);
+    };
+
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "cleanup-failed",
+    });
+    const stored = marker(USER);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.record.state).toBe("active");
+    expect(secure.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      true,
+    );
+  });
+});
+
+describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
+  it("A logout paused in the protected section never deletes B's real provisioned record or blocks B unlock", async () => {
+    const aRecord = record();
+    secure.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(aRecord),
+    );
+    secure.state.values.set(
+      offlineWorkoutAuthEpochStorageKey(USER),
+      JSON.stringify(activeMarker(USER)),
+    );
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(USER));
+
+    const entered = deferred();
+    const gate = deferred();
+    let paused = false;
+    const originalGet = secure.store.getItemAsync.bind(secure.store);
+    secure.store.getItemAsync = async (key, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY && !paused) {
+        const raw = secure.state.values.get(
+          offlineWorkoutAuthEpochStorageKey(USER),
+        );
+        if (typeof raw === "string" && raw.includes('"state":"revoked"')) {
+          paused = true;
+          entered.resolve();
+          await gate.promise;
+        }
+      }
+      return originalGet(key, options);
+    };
+
+    const revokeA = revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      now: () => NOW + 10,
+    });
+    await entered.promise;
+
+    // B signs in and provisions for real while A's protected section is paused.
+    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    draft = makeDraftStorage({
+      kind: "ok",
+      document: draftDoc({ userId: OTHER_USER }),
+    });
+    const provisionB = enableOfflineWorkoutAuthorization();
+
+    gate.resolve();
+    expect(await revokeA).toEqual({ ok: true });
+    expect(await provisionB).toEqual({
+      ok: true,
+      workoutId: WORKOUT_ID,
+      readOnly: false,
+    });
+
+    const bMarker = marker(OTHER_USER);
+    expect(bMarker.ok).toBe(true);
+    if (bMarker.ok) expect(bMarker.record.state).toBe("active");
+    expect(storedRecord().userId).toBe(OTHER_USER);
+
+    const unlocked = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: makeDraftStorage({
+        kind: "ok",
+        document: draftDoc({ userId: OTHER_USER }),
+      }),
+      now: () => NOW,
+    });
+    expect(unlocked.ok).toBe(true);
+  });
+
+  it("A logout after B is already provisioned leaves B's durable auth and a fresh B unlock intact", async () => {
+    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    draft = makeDraftStorage({
+      kind: "ok",
+      document: draftDoc({ userId: OTHER_USER }),
+    });
+    expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: secure.store,
+        ownerStore: secure.store,
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: true });
+
+    const bMarker = marker(OTHER_USER);
+    expect(bMarker.ok).toBe(true);
+    if (bMarker.ok) expect(bMarker.record.state).toBe("active");
+    expect(storedRecord().userId).toBe(OTHER_USER);
+
+    const unlocked = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: makeDraftStorage({
+        kind: "ok",
+        document: draftDoc({ userId: OTHER_USER }),
+      }),
+      now: () => NOW,
+    });
+    expect(unlocked.ok).toBe(true);
+    if (unlocked.ok) {
+      expect(
+        isValidOfflineWorkoutAuthorizationCapability(unlocked.capability, {
+          now: NOW,
+          userId: OTHER_USER,
+          workoutId: WORKOUT_ID,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  it("A logout completing while B holds the protected section leaves B's activation intact", async () => {
+    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    draft = makeDraftStorage({
+      kind: "ok",
+      document: draftDoc({ userId: OTHER_USER }),
+    });
+
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    const bEntered = deferred();
+    const bGate = deferred();
+    let paused = false;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY && !paused) {
+        paused = true;
+        bEntered.resolve();
+        await bGate.promise;
+      }
+      return originalSet(key, value, options);
+    };
+
+    const provisionB = enableOfflineWorkoutAuthorization();
+    await bEntered.promise;
+
+    // A logs out (different user) while B is paused inside the protected
+    // section. A's owner is B's, but verified revocation makes that non-fatal.
+    const revokeA = revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      now: () => NOW + 10,
+    });
+    await Promise.resolve();
+
+    bGate.resolve();
+    expect(await revokeA).toEqual({ ok: true });
+    expect(await provisionB).toEqual({
+      ok: true,
+      workoutId: WORKOUT_ID,
+      readOnly: false,
+    });
+
+    const aMarker = marker(USER);
+    expect(aMarker.ok).toBe(true);
+    if (aMarker.ok) expect(aMarker.record.state).toBe("revoked");
+    const bMarker = marker(OTHER_USER);
+    expect(bMarker.ok).toBe(true);
+    if (bMarker.ok) expect(bMarker.record.state).toBe("active");
+    expect(storedRecord().userId).toBe(OTHER_USER);
+    expect(secure.state.values.get(WORKOUT_DRAFT_OWNER_KEY)).toBe(
+      ownerRaw(OTHER_USER),
+    );
+
+    const unlocked = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: makeDraftStorage({
+        kind: "ok",
+        document: draftDoc({ userId: OTHER_USER }),
+      }),
+      now: () => NOW,
+    });
+    expect(unlocked.ok).toBe(true);
+  });
+});
+
+describe("unlock final-gate FIFO observation (2B.4.7.4 F7)", () => {
+  it("fails closed when a protected mutation is queued but not executing at unlock's final gate", async () => {
+    // Existing USER auth for the unlock attempt.
+    secure.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(record()),
+    );
+    secure.state.values.set(
+      offlineWorkoutAuthEpochStorageKey(USER),
+      JSON.stringify(activeMarker(USER)),
+    );
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(USER));
+
+    const draftEntered = deferred();
+    const draftGate = deferred();
+    const unlockDraft = makeDraftStorage(
+      { kind: "ok", document: draftDoc({ userId: USER }) },
+      { entered: draftEntered, gate: draftGate },
+    );
+    const unlockPromise = unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: unlockDraft,
+      now: () => NOW,
+    });
+    await draftEntered.promise;
+
+    // B holds the protected section while writing its record.
+    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    draft = makeDraftStorage({
+      kind: "ok",
+      document: draftDoc({ userId: OTHER_USER }),
+    });
+    const bSetEntered = deferred();
+    const bSetGate = deferred();
+    const originalSet = secure.store.setItemAsync.bind(secure.store);
+    let protectedSets = 0;
+    secure.store.setItemAsync = async (key, value, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) {
+        protectedSets += 1;
+        if (protectedSets === 1) {
+          bSetEntered.resolve();
+          await bSetGate.promise;
+        }
+      }
+      return originalSet(key, value, options);
+    };
+    const provisionB = enableOfflineWorkoutAuthorization();
+    await bSetEntered.promise;
+
+    // C queues behind B's in-flight protected mutation (not yet executing).
+    const thirdUser = "user-3";
+    snapshot = { status: "authenticated", user: { id: thirdUser } };
+    secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(thirdUser));
+    draft = makeDraftStorage({
+      kind: "ok",
+      document: draftDoc({ userId: thirdUser }),
+    });
+    const cEpochRead = deferred();
+    const originalGet = secure.store.getItemAsync.bind(secure.store);
+    secure.store.getItemAsync = async (key, options) => {
+      if (key === offlineWorkoutAuthEpochStorageKey(thirdUser))
+        cEpochRead.resolve();
+      return originalGet(key, options);
+    };
+    const provisionC = enableOfflineWorkoutAuthorization();
+    await cEpochRead.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Unlock reaches its final gate while B holds the queue and C is queued.
+    draftGate.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    bSetGate.resolve();
+    const [unlocked, bResult] = await Promise.all([unlockPromise, provisionB]);
+    const cResult = await provisionC;
+
+    expect(unlocked.ok).toBe(false);
+    if (!unlocked.ok) expect(unlocked.reason).toBe("superseded");
+    expect("capability" in unlocked).toBe(false);
+    // B is stale because the session switched to C; C's queued mutation runs
+    // before unlock's final serialized read and wins.
+    expect(bResult.ok).toBe(false);
+    expect(cResult.ok).toBe(true);
+    const finalRecord = JSON.parse(
+      secure.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY) as string,
+    ) as OfflineWorkoutAuthorizationRecord;
+    expect(finalRecord.userId).toBe(thirdUser);
+  });
+});
