@@ -371,54 +371,22 @@ function isUuid(value: unknown): value is string {
   );
 }
 
-function bytesToUuidV4(bytes: Uint8Array): string | null {
-  if (bytes.length < 16) return null;
-  const b = Array.from(bytes.slice(0, 16));
-  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
-  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
-  const hex = b.map((n) => n.toString(16).padStart(2, "0")).join("");
-  const id = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-  return isUuid(id) ? id : null;
-}
+/**
+ * Production and tests supply this from a platform CSPRNG. The runtime has no
+ * built-in secure source here, so an absent or failing source must fail closed
+ * rather than fall back to a predictable value.
+ */
+export type OfflineWorkoutAuthRandomSource = () => string;
 
-function createAuthorizationGenerationId(): string | null {
-  const cryptoObj = (
-    globalThis as unknown as {
-      crypto?: {
-        randomUUID?: () => string;
-        getRandomValues?: <T extends ArrayBufferView>(array: T) => T;
-      };
-    }
-  ).crypto;
-  if (cryptoObj && typeof cryptoObj.randomUUID === "function") {
-    const id = cryptoObj.randomUUID();
-    if (isUuid(id)) return id;
-  }
-  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
-    const bytes = new Uint8Array(16);
-    cryptoObj.getRandomValues(bytes);
-    const id = bytesToUuidV4(bytes);
-    if (isUuid(id)) return id;
-  }
+function createAuthorizationGenerationId(
+  randomUUID: OfflineWorkoutAuthRandomSource,
+): string | null {
   try {
-    // Optional runtime fallback when available in React Native builds.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const expoCrypto = require("expo-crypto") as {
-      randomUUID?: () => string;
-      getRandomValues?: (byteCount: number) => Uint8Array;
-    };
-    if (typeof expoCrypto.randomUUID === "function") {
-      const id = expoCrypto.randomUUID();
-      if (isUuid(id)) return id;
-    }
-    if (typeof expoCrypto.getRandomValues === "function") {
-      const id = bytesToUuidV4(expoCrypto.getRandomValues(16));
-      if (isUuid(id)) return id;
-    }
+    const id = randomUUID();
+    return isUuid(id) ? id : null;
   } catch {
-    // no secure random source available
+    return null;
   }
-  return null;
 }
 
 type EpochReadResult =
@@ -938,6 +906,7 @@ async function removeProtectedRecordForAuthorizationGeneration(
  */
 async function revokeProvisioningAttemptLocked(opts: {
   secureStore: OfflineWorkoutAuthSecureStoreLike;
+  randomUUID: OfflineWorkoutAuthRandomSource;
   userId: string;
   authorizationGeneration: string;
   now: number;
@@ -954,7 +923,7 @@ async function revokeProvisioningAttemptLocked(opts: {
     ) {
       markerSafe = true;
     } else {
-      const generationId = createAuthorizationGenerationId();
+      const generationId = createAuthorizationGenerationId(opts.randomUUID);
       const revoked = generationId
         ? makeRevokedEpochRecord(opts.userId, current, opts.now, generationId)
         : null;
@@ -1092,6 +1061,7 @@ export async function revokeOfflineWorkoutAuthorizationForUser(
   deps: {
     secureStore: OfflineWorkoutAuthSecureStoreLike;
     ownerStore: WorkoutDraftOwnerStorageLike;
+    randomUUID: OfflineWorkoutAuthRandomSource;
     now: () => number;
   },
 ): Promise<OfflineWorkoutAuthorizationCleanupResult> {
@@ -1112,7 +1082,7 @@ export async function revokeOfflineWorkoutAuthorizationForUser(
         return { ok: false, reason: "revocation-state-invalid" };
       }
 
-      const generationId = createAuthorizationGenerationId();
+      const generationId = createAuthorizationGenerationId(deps.randomUUID);
       if (!generationId) {
         // No safe random source: do not reuse/re-activate state.
         return { ok: false, reason: "revocation-write-failed" };
@@ -1259,6 +1229,7 @@ type ProvisioningDependencies = {
   ownerStore: WorkoutDraftOwnerStorageLike;
   draftStorage: Pick<WorkoutDraftStorageController, "read">;
   canUseBiometrics: () => boolean;
+  randomUUID: OfflineWorkoutAuthRandomSource;
   now: () => number;
   prompt?: string;
 };
@@ -1440,7 +1411,7 @@ async function runProvisioningWorkflow(
     const barrierToken = beginProvisioningBarrier(startUserId);
     try {
       const now = deps.now();
-      const generationId = createAuthorizationGenerationId();
+      const generationId = createAuthorizationGenerationId(deps.randomUUID);
       if (!generationId) return { ok: false, reason: "write-failed" };
 
       const existingEpoch = await readEpochRecord(
@@ -1470,6 +1441,7 @@ async function runProvisioningWorkflow(
       const cleanupAttempt = () =>
         revokeProvisioningAttemptLocked({
           secureStore: deps.secureStore,
+          randomUUID: deps.randomUUID,
           userId: startUserId,
           authorizationGeneration: pendingEpoch.authorizationGeneration,
           now,
@@ -1561,6 +1533,7 @@ async function runProvisioningWorkflow(
         const cleanup = await enqueueProtectedMutation(() =>
           revokeProvisioningAttemptLocked({
             secureStore: deps.secureStore,
+            randomUUID: deps.randomUUID,
             userId: startUserId,
             authorizationGeneration: pendingEpoch.authorizationGeneration,
             now,
