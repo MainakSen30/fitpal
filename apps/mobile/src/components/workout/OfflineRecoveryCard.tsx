@@ -39,6 +39,8 @@ const FAILURE_COPY: Record<OfflineWorkoutProvisioningFailure, string> = {
   "invalid-clock": "The device time looks incorrect. Check it and try again.",
   "write-failed":
     "We couldn't save offline recovery on this device. Try again.",
+  "cleanup-failed":
+    "We couldn't confirm offline recovery was turned off. Try again before leaving this device.",
   "write-auth-cancelled":
     "Biometric authentication was cancelled. No new recovery was saved.",
   "write-biometric-unavailable":
