@@ -53,6 +53,13 @@ const SET_ID = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a31";
 const GEN = "11111111-1111-4111-8111-111111111111";
 const GEN2 = "22222222-2222-4222-8222-222222222222";
 
+let uuidSequence = 0;
+function nextUuid(): string {
+  uuidSequence += 1;
+  return `00000000-0000-4000-8000-${String(uuidSequence).padStart(12, "0")}`;
+}
+let randomUuid: () => string = nextUuid;
+
 function record(
   overrides: Partial<OfflineWorkoutAuthorizationRecord> = {},
 ): OfflineWorkoutAuthorizationRecord {
@@ -281,6 +288,8 @@ function validSetup() {
 
 beforeEach(() => {
   _resetOfflineWorkoutAuthorizationAdapterForTests();
+  uuidSequence = 0;
+  randomUuid = nextUuid;
 });
 
 describe("unlockOfflineWorkoutAuthorization", () => {
@@ -668,6 +677,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: a.deps.secureStore,
       ownerStore: a.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     await entered.promise;
 
@@ -737,6 +747,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
 
@@ -775,6 +786,7 @@ describe("logout durable revocation (2B.4.7)", () => {
         secureStore: setup.deps.secureStore,
         ownerStore: setup.owner.store,
         now: () => NOW + 10,
+        randomUUID: () => randomUuid(),
       }),
     ).toEqual({ ok: true });
 
@@ -814,6 +826,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
     expect(setup.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
@@ -893,6 +906,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result.ok).toBe(false);
   });
@@ -903,6 +917,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
     const marker = parseOfflineWorkoutAuthorizationEpochRecord(
@@ -923,6 +938,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
     const marker = parseOfflineWorkoutAuthorizationEpochRecord(
@@ -939,6 +955,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.reason).toBe("owner-storage-error");
@@ -964,6 +981,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     await entered.promise;
 
@@ -1016,6 +1034,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(revoked).toEqual({ ok: true });
     gate.resolve();
@@ -1060,6 +1079,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(revoked).toEqual({ ok: true });
     gate.resolve();
@@ -1087,11 +1107,13 @@ describe("logout durable revocation (2B.4.7)", () => {
         secureStore: setup.deps.secureStore,
         ownerStore: setup.owner.store,
         now: () => NOW + 10,
+        randomUUID: () => randomUuid(),
       }),
       revokeOfflineWorkoutAuthorizationForUser(USER, {
         secureStore: setup.deps.secureStore,
         ownerStore: setup.owner.store,
         now: () => NOW + 11,
+        randomUUID: () => randomUuid(),
       }),
     ]);
     expect(a.ok || b.ok).toBe(true);
@@ -1100,6 +1122,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 12,
+      randomUUID: () => randomUuid(),
     });
     expect(c).toEqual({ ok: true });
   });
@@ -1114,6 +1137,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: deps.secureStore,
       ownerStore: owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
     expect(owner.values.has(WORKOUT_DRAFT_OWNER_KEY)).toBe(false);
@@ -1153,6 +1177,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(revoked).toEqual({ ok: true });
     expect(setup.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(true); // physical record survived
@@ -1181,6 +1206,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     setup.owner.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(USER));
 
@@ -1233,6 +1259,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true }); // durable revocation marker for OTHER_USER recorded
     // USER's protected record remains (not deleted blindly) and USER's owner was not present; OTHER_USER owner cleared.
@@ -1255,6 +1282,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: setup.deps.secureStore,
       ownerStore: setup.owner.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     // Durable revocation was written before delete attempt; deletion failure is best-effort.
     expect(result).toEqual({ ok: true });
@@ -1273,6 +1301,7 @@ describe("logout durable revocation (2B.4.7)", () => {
       secureStore: secure.store,
       ownerStore: owner.store,
       now: () => NOW,
+      randomUUID: () => randomUuid(),
     });
     expect(result).toEqual({ ok: true });
     const marker = parseOfflineWorkoutAuthorizationEpochRecord(
@@ -1285,6 +1314,68 @@ describe("logout durable revocation (2B.4.7)", () => {
       expect(marker.record.epoch).toBe(1);
       expect(marker.record.authorizationGeneration).not.toBe(GEN); // random
     }
+  });
+
+  it("uses the injected secure random source for the durable revocation generation", async () => {
+    const setup = validSetup();
+    randomUuid = () => GEN2;
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        randomUUID: () => randomUuid(),
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: true });
+
+    const marker = parseOfflineWorkoutAuthorizationEpochRecord(
+      setup.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(marker.ok).toBe(true);
+    if (marker.ok) {
+      expect(marker.record.state).toBe("revoked");
+      expect(marker.record.authorizationGeneration).toBe(GEN2);
+    }
+  });
+
+  it("fails closed without writing when the random source throws", async () => {
+    const setup = validSetup();
+    const key = offlineWorkoutAuthEpochStorageKey(USER);
+    const before = setup.state.values.get(key);
+    const setCallsBefore = setup.state.setCalls.length;
+    randomUuid = () => {
+      throw new Error("rng unavailable");
+    };
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        randomUUID: () => randomUuid(),
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: false, reason: "revocation-write-failed" });
+    expect(setup.state.values.get(key)).toBe(before);
+    expect(setup.state.setCalls.length).toBe(setCallsBefore);
+  });
+
+  it("fails closed without writing when the random source is not a valid UUID", async () => {
+    const setup = validSetup();
+    const key = offlineWorkoutAuthEpochStorageKey(USER);
+    const before = setup.state.values.get(key);
+    randomUuid = () => "not-a-uuid";
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        randomUUID: () => randomUuid(),
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: false, reason: "revocation-write-failed" });
+    expect(setup.state.values.get(key)).toBe(before);
   });
 });
 
