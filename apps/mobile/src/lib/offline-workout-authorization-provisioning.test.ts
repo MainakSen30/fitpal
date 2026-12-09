@@ -202,6 +202,13 @@ let biometricCalls = 0;
 
 const REAL_NOW = Date.now;
 
+let uuidSequence = 0;
+function nextUuid(): string {
+  uuidSequence += 1;
+  return `00000000-0000-4000-8000-${String(uuidSequence).padStart(12, "0")}`;
+}
+let randomUuid: () => string = nextUuid;
+
 // The production entry loads this wiring internally; replacing it is the only
 // test seam. No dependency-injected provisioning API exists.
 mock.module("./offline-workout-authorization-production-deps", () => ({
@@ -214,6 +221,7 @@ mock.module("./offline-workout-authorization-production-deps", () => ({
       biometricCalls += 1;
       return biometrics();
     },
+    randomUUID: () => randomUuid(),
     now: () => Date.now(),
   }),
 }));
@@ -235,6 +243,8 @@ function resetHarness(): void {
   draft = makeDraftStorage({ kind: "ok", document: draftDoc() });
   biometrics = () => true;
   biometricCalls = 0;
+  uuidSequence = 0;
+  randomUuid = nextUuid;
   Date.now = () => NOW;
 }
 
@@ -546,6 +556,38 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
     });
     expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
     expect(storedRecord()).toBeTruthy();
+  });
+  it("uses the injected secure random source for the provisioning generation", async () => {
+    const known = "33333333-3333-4333-8333-333333333333";
+    randomUuid = () => known;
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: true,
+      workoutId: WORKOUT_ID,
+      readOnly: false,
+    });
+    expect(storedRecord().authorizationGeneration).toBe(known);
+  });
+
+  it("fails closed without writing when the provisioning random source throws", async () => {
+    randomUuid = () => {
+      throw new Error("rng unavailable");
+    };
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "write-failed",
+    });
+    expect(storedRecordSafe()).toBeNull();
+    expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("fails closed without writing when the provisioning random source is not a valid UUID", async () => {
+    randomUuid = () => "not-a-uuid";
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "write-failed",
+    });
+    expect(storedRecordSafe()).toBeNull();
+    expect(secure.state.setCalls).toHaveLength(0);
   });
 });
 
@@ -911,6 +953,7 @@ describe("protected mutation serialization", () => {
       secureStore: secure.store,
       ownerStore: secure.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
 
     // release gate so provisioning continues; it must observe revocation and fail
@@ -1227,6 +1270,7 @@ describe("per-user provisioning supersession (2B.4.7.4 F2)", () => {
         secureStore: secure.store,
         ownerStore: secure.store,
         now: () => NOW + 10,
+        randomUUID: () => randomUuid(),
       }),
     ).toEqual({ ok: true });
 
@@ -1361,6 +1405,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
       secureStore: secure.store,
       ownerStore: secure.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     await entered.promise;
 
@@ -1412,6 +1457,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
         secureStore: secure.store,
         ownerStore: secure.store,
         now: () => NOW + 10,
+        randomUUID: () => randomUuid(),
       }),
     ).toEqual({ ok: true });
 
@@ -1471,6 +1517,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
       secureStore: secure.store,
       ownerStore: secure.store,
       now: () => NOW + 10,
+      randomUUID: () => randomUuid(),
     });
     await Promise.resolve();
 
