@@ -21,6 +21,8 @@ export type PublicLoginUser = {
   email: string;
   name: string;
   avatarUrl: string | null;
+  emailVerified: boolean;
+  phoneVerified: boolean;
 };
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -41,11 +43,14 @@ export function normalizeLoginIdentifier(input: string): LoginIdentifier | null 
 }
 
 function publicUser(user: User): PublicLoginUser {
-  return { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl };
-}
-
-function isVerified(kind: LoginIdentifier["kind"], user: User) {
-  return kind === "email" ? user.emailVerified : user.phoneVerified;
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    avatarUrl: user.avatarUrl,
+    emailVerified: user.emailVerified,
+    phoneVerified: user.phoneVerified,
+  };
 }
 
 async function findUser(kind: LoginIdentifier["kind"], value: string) {
@@ -98,37 +103,40 @@ export function createLoginService(
   return {
     async loginWithIdentifier(identifier: string, password: string, clientIp?: string) {
       const normalized = normalizeLoginIdentifier(identifier);
-      if (!normalized) throw invalidCredentials();
+      // Phone-based login is unavailable until a genuine SMS verifier exists.
+      if (!normalized || normalized.kind === "sms") throw invalidCredentials();
       if (!(await limiter.allow({ identifier: normalized.value, ip: clientIp }))) {
         throw invalidCredentials();
       }
 
-      const user = await findUser(normalized.kind, normalized.value);
+      const user = await findUser("email", normalized.value);
       // Equalize timing for unknown users and Google-only accounts.
       const valid = await verify(password, user?.passwordHash ?? DUMMY_PASSWORD_HASH);
       if (!user?.passwordHash || !valid) throw invalidCredentials();
       if (await isPendingSignupUser(user.id)) throw invalidCredentials();
-      if (!isVerified(normalized.kind, user)) throw invalidCredentials();
+      // A completed legacy account may authenticate with an unverified email.
+      // Product routes enforce email verification separately.
       return publicUser(user);
     },
 
     async sendLoginOtp(identifier: string, clientIp?: string) {
       const normalized = normalizeLoginIdentifier(identifier);
       if (!normalized) throw new ApiError("Invalid login identifier", 400);
+      // Phone OTP login is disabled until genuine SMS verification exists.
+      if (normalized.kind === "sms") return { success: true as const };
 
-      const user = await findUser(normalized.kind, normalized.value);
+      const user = await findUser("email", normalized.value);
       // Unknown and unverified contacts stay silent; no challenge is stored.
-      if (!user || (await isPendingSignupUser(user.id)) || !isVerified(normalized.kind, user)) {
+      if (!user || (await isPendingSignupUser(user.id)) || !user.emailVerified) {
         return { success: true as const };
       }
 
-      const purpose = normalized.kind === "email" ? "email_login" : "phone_login";
       assertSendResult(
         await otp.send({
           userId: user.id,
           destination: normalized.value,
-          channel: normalized.kind,
-          purpose,
+          channel: "email",
+          purpose: "email_login",
           clientIp,
         }),
       );
@@ -137,20 +145,19 @@ export function createLoginService(
 
     async verifyLoginOtp(identifier: string, code: string, clientIp?: string) {
       const normalized = normalizeLoginIdentifier(identifier);
-      if (!normalized) throw invalidOtp();
+      if (!normalized || normalized.kind === "sms") throw invalidOtp();
 
-      const user = await findUser(normalized.kind, normalized.value);
-      if (!user || (await isPendingSignupUser(user.id)) || !isVerified(normalized.kind, user)) {
+      const user = await findUser("email", normalized.value);
+      if (!user || (await isPendingSignupUser(user.id)) || !user.emailVerified) {
         throw invalidOtp();
       }
 
-      const purpose = normalized.kind === "email" ? "email_login" : "phone_login";
       assertVerifyResult(
         await otp.verify({
           userId: user.id,
           destination: normalized.value,
-          channel: normalized.kind,
-          purpose,
+          channel: "email",
+          purpose: "email_login",
           code,
           clientIp,
         }),

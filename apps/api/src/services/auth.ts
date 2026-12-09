@@ -31,7 +31,11 @@ type SessionUser = {
   phoneVerified: boolean;
 };
 
-/** Sessions require a live user with at least one verified contact. */
+/**
+ * Session eligibility is separate from product authorization. A live, non-pending
+ * user may hold a session even when their email is unverified; requireAuth decides
+ * whether that session may use product APIs.
+ */
 async function loadSessionUser(userId: string): Promise<SessionUser | null> {
   const [user] = await db
     .select({
@@ -42,7 +46,12 @@ async function loadSessionUser(userId: string): Promise<SessionUser | null> {
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
-  if (!user || (!user.emailVerified && !user.phoneVerified)) return null;
+  if (!user) return null;
+  // A pending signup has no verified contact yet and still owns a signup
+  // challenge. Do not let the relaxed session path admit it.
+  if (!user.emailVerified && !user.phoneVerified && (await isPendingSignupUser(userId))) {
+    return null;
+  }
   return user;
 }
 
@@ -167,7 +176,15 @@ export async function validateSession(sessionId: string) {
     await redis.del(key).catch(() => {});
     return null;
   }
-  return session;
+  // Verification state is authoritative from PostgreSQL. Rebuild the result
+  // explicitly so a tampered Redis record cannot inject authorization fields.
+  return {
+    userId: session.userId,
+    createdAt: session.createdAt,
+    version: recordedVersion,
+    emailVerified: user.emailVerified,
+    phoneVerified: user.phoneVerified,
+  };
 }
 
 export async function destroySession(sessionId: string): Promise<boolean> {

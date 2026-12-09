@@ -30,7 +30,7 @@ import {
   signupRegistrationSchema,
   MAX_TOKEN,
 } from "../validators/auth";
-import { requireAuth, sessionTokenFromRequest, type AuthEnv } from "../middleware/requireAuth";
+import { requireSession, sessionTokenFromRequest, type AuthEnv } from "../middleware/requireAuth";
 import { serializeSessionCookie } from "../lib/cookies";
 import { clientIpFromRequest } from "../lib/client-ip";
 import { clearCsrfToken, getOrCreateCsrfToken } from "../lib/csrf";
@@ -142,7 +142,7 @@ export function createAuthRoutes(
   });
 
   // Progressive verification for accounts that already completed signup.
-  auth.post("/verification/send", requireAuth, zValidator("json", z.object({
+  auth.post("/verification/send", requireSession, zValidator("json", z.object({
     channel: z.enum(["email", "sms"]),
   })), async (c) => {
     try {
@@ -156,7 +156,7 @@ export function createAuthRoutes(
     }
   });
 
-  auth.post("/verification/verify", requireAuth, zValidator("json", z.object({
+  auth.post("/verification/verify", requireSession, zValidator("json", z.object({
     channel: z.enum(["email", "sms"]),
     code: z.string().length(6),
   })), async (c) => {
@@ -359,7 +359,7 @@ export function createAuthRoutes(
   });
 
   // Delete account (requires auth)
-  auth.delete("/account", requireAuth, async (c) => {
+  auth.delete("/account", requireSession, async (c) => {
     try {
       const userId = c.get("userId") as string;
       const sessionId = c.get("sessionId") as string;
