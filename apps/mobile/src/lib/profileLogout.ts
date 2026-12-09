@@ -4,6 +4,7 @@ import { createLogoutService } from "./logout";
 import { revokeOfflineWorkoutAuthorizationForUser } from "./offline-workout-authorization-storage";
 import { resolveAuthenticatedUserId } from "./profile";
 import { createRestTimerLogoutCleanup } from "./rest-timer-persistence";
+import { secureRandomUUID } from "./secure-random-uuid";
 import { restTimerStorage } from "./rest-timer-storage-instance";
 import { session } from "./session";
 import { AUTH_TOKEN_KEY } from "./signup-storage";
@@ -55,6 +56,7 @@ export const profileLogoutService = createLogoutService({
         {
           secureStore,
           ownerStore: secureStore,
+          randomUUID: secureRandomUUID,
           now: () => Date.now(),
         },
       );
