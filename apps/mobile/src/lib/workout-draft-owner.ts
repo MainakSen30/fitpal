@@ -52,6 +52,20 @@ async function getDefaultStore(): Promise<WorkoutDraftOwnerStorageLike> {
 }
 
 /**
+ * In-process FIFO serialization for the fixed owner key. Prevents compare-and-clear
+ * races with newer owner writes. Not cross-process atomic.
+ */
+let ownerMutationTail: Promise<void> = Promise.resolve();
+function enqueueOwnerMutation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = ownerMutationTail.then(operation, operation);
+  ownerMutationTail = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+/**
  * Reads the locally recorded draft owner. Returns null on missing/corrupt/unavailable
  * data (fail closed). This identifies local draft ownership only; it NEVER authorizes
  * server authentication or API requests.
@@ -80,10 +94,12 @@ export async function recordLocalWorkoutDraftOwner(
   if (typeof userId !== "string" || userId.trim().length === 0) return false;
   try {
     const s = store ?? (await getDefaultStore());
-    await s.setItemAsync(
-      WORKOUT_DRAFT_OWNER_KEY,
-      serializeLocalWorkoutDraftOwner({ userId }),
-    );
+    await enqueueOwnerMutation(async () => {
+      await s.setItemAsync(
+        WORKOUT_DRAFT_OWNER_KEY,
+        serializeLocalWorkoutDraftOwner({ userId }),
+      );
+    });
     return true;
   } catch {
     return false;
@@ -95,7 +111,9 @@ export async function clearLocalWorkoutDraftOwner(
 ): Promise<boolean> {
   try {
     const s = store ?? (await getDefaultStore());
-    await s.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+    await enqueueOwnerMutation(async () => {
+      await s.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+    });
     return true;
   } catch {
     return false;
@@ -113,6 +131,7 @@ export type ClearLocalWorkoutDraftOwnerForUserResult =
  * Clears the local owner record only when it is proven to belong to the target
  * server-authenticated user. Missing owner is treated as already complete.
  * Malformed/unreadable owner records fail closed (no deletion).
+ * Serialized with owner writes to prevent stale compare-and-clear races.
  */
 export async function clearLocalWorkoutDraftOwnerForUser(
   userId: string,
@@ -126,19 +145,25 @@ export async function clearLocalWorkoutDraftOwnerForUser(
   }
   try {
     const s = store ?? (await getDefaultStore());
-    let raw: string | null;
-    try {
-      raw = await s.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
-    } catch (cause) {
-      return { kind: "storage-error", cause };
-    }
-    if (raw === null) return { kind: "absent" };
-    const owner = parseLocalWorkoutDraftOwner(raw);
-    if (!owner) return { kind: "invalid-owner-record" };
-    if (owner.userId !== userId)
-      return { kind: "mismatch", ownerUserId: owner.userId };
-    await s.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
-    return { kind: "cleared" };
+    return await enqueueOwnerMutation(async () => {
+      let raw: string | null;
+      try {
+        raw = await s.getItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+      } catch (cause) {
+        return { kind: "storage-error", cause };
+      }
+      if (raw === null) return { kind: "absent" };
+      const owner = parseLocalWorkoutDraftOwner(raw);
+      if (!owner) return { kind: "invalid-owner-record" };
+      if (owner.userId !== userId)
+        return { kind: "mismatch", ownerUserId: owner.userId };
+      try {
+        await s.deleteItemAsync(WORKOUT_DRAFT_OWNER_KEY);
+      } catch (cause) {
+        return { kind: "storage-error", cause };
+      }
+      return { kind: "cleared" };
+    });
   } catch (cause) {
     return { kind: "storage-error", cause };
   }
