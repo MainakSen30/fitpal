@@ -754,6 +754,49 @@ describe("logout durable revocation (2B.4.7)", () => {
     ).toBe(OTHER_USER);
   });
 
+  it("treats a different user's owner as non-fatal after verified durable revocation", async () => {
+    const setup = validSetup();
+    setup.owner.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+    // B's protected record also occupies the fixed slot.
+    setup.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(
+        record({
+          userId: OTHER_USER,
+          workoutId: OTHER_WORKOUT_ID,
+          authorizationEpoch: 1,
+          authorizationGeneration: GEN2,
+        }),
+      ),
+    );
+
+    expect(
+      await revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        now: () => NOW + 10,
+      }),
+    ).toEqual({ ok: true });
+
+    const aMarker = parseOfflineWorkoutAuthorizationEpochRecord(
+      setup.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(aMarker.ok).toBe(true);
+    if (aMarker.ok) expect(aMarker.record.state).toBe("revoked");
+
+    // Durable revocation is verified, so sign-out is not blocked; the other
+    // user's owner and protected record are untouched.
+    expect(setup.owner.values.get(WORKOUT_DRAFT_OWNER_KEY)).toBe(
+      ownerRaw(OTHER_USER),
+    );
+    const raw = setup.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(raw).toBeTruthy();
+    expect(
+      (JSON.parse(raw as string) as OfflineWorkoutAuthorizationRecord).userId,
+    ).toBe(OTHER_USER);
+  });
+
   it("does not delete a legacy protected record during logout", async () => {
     const setup = validSetup();
     // Legacy v1 record: valid JSON but missing epoch/generation fields, so the
@@ -1242,5 +1285,113 @@ describe("logout durable revocation (2B.4.7)", () => {
       expect(marker.record.epoch).toBe(1);
       expect(marker.record.authorizationGeneration).not.toBe(GEN); // random
     }
+  });
+});
+
+describe("unlock-vs-unlock supersession and error classification (2B.4.7.4 F8)", () => {
+  it("older unlock returns superseded after newer unlock and leaves the newer capability valid", async () => {
+    const setup = validSetup();
+    const entered = deferred();
+    const gate = deferred();
+    setup.deps.draftStorage.read = async () => {
+      entered.resolve();
+      await gate.promise;
+      return { kind: "ok" as const, document: draftDoc() };
+    };
+
+    const older = unlockOfflineWorkoutAuthorization(setup.deps);
+    await entered.promise;
+
+    const newer = await unlockOfflineWorkoutAuthorization({
+      ...setup.deps,
+      draftStorage: makeDraftStorage({
+        kind: "ok",
+        document: draftDoc(),
+      }),
+    });
+    expect(newer.ok).toBe(true);
+    if (!newer.ok) return;
+    expect(
+      isValidOfflineWorkoutAuthorizationCapability(newer.capability, {
+        now: NOW,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+      }),
+    ).toBe(true);
+
+    gate.resolve();
+    expect(await older).toEqual({ ok: false, reason: "superseded" });
+
+    // The stale attempt did not bump the generation or invalidate the newer
+    // capability; an explicit lock/revocation still does.
+    expect(
+      isValidOfflineWorkoutAuthorizationCapability(newer.capability, {
+        now: NOW,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+      }),
+    ).toBe(true);
+    invalidateOfflineWorkoutAuthorization();
+    expect(
+      isValidOfflineWorkoutAuthorizationCapability(newer.capability, {
+        now: NOW,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+      }),
+    ).toBe(false);
+  });
+
+  it("classifies biometric-unavailable and unknown SecureStore failures distinctly", async () => {
+    const biometric = validSetup();
+    biometric.state.failGet = new Error("Biometry is not available");
+    expect(
+      await unlockOfflineWorkoutAuthorization(biometric.deps),
+    ).toMatchObject({ ok: false, reason: "biometric-unavailable" });
+
+    _resetOfflineWorkoutAuthorizationAdapterForTests();
+    const unknown = validSetup();
+    unknown.state.failGet = new Error("totally unexpected platform failure");
+    expect(await unlockOfflineWorkoutAuthorization(unknown.deps)).toMatchObject(
+      { ok: false, reason: "secure-store-failure" },
+    );
+  });
+
+  it("a clear queued at unlock's final gate invalidates immediately and prevents issuance", async () => {
+    const setup = validSetup();
+    const prior = await unlockOfflineWorkoutAuthorization(setup.deps);
+    expect(prior.ok).toBe(true);
+
+    const entered = deferred();
+    const gate = deferred();
+    setup.deps.draftStorage.read = async () => {
+      entered.resolve();
+      await gate.promise;
+      return { kind: "ok" as const, document: draftDoc() };
+    };
+    const unlocking = unlockOfflineWorkoutAuthorization(setup.deps);
+    await entered.promise;
+
+    const cleared = clearOfflineWorkoutAuthorizationRecordForUser({
+      secureStore: setup.deps.secureStore,
+      userId: USER,
+    });
+
+    if (prior.ok) {
+      expect(
+        isValidOfflineWorkoutAuthorizationCapability(prior.capability, {
+          now: NOW,
+          userId: USER,
+          workoutId: WORKOUT_ID,
+        }),
+      ).toBe(false);
+    }
+
+    gate.resolve();
+    const result = await unlocking;
+    expect(result.ok).toBe(false);
+    expect(await cleared).toEqual({ ok: true, status: "deleted" });
+    expect(setup.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      false,
+    );
   });
 });
