@@ -162,18 +162,38 @@ afterAll(async () => {
 });
 
 describeDb("session security", () => {
-  it("rejects pending accounts and accepts email-verified, phone-verified and Google accounts", async () => {
+  it("rejects pending accounts and accepts verified, legacy-unverified, phone-verified and Google sessions", async () => {
     const pending = await createUser("pending");
     await markPending(pending);
     await expect(createSession(pending.id)).rejects.toThrow("Contact verification required");
 
     const byEmail = await createUser("email-only", { emailVerified: true, withPhone: false });
     const emailSession = track(await createSession(byEmail.id));
-    expect(await validateSession(emailSession)).toMatchObject({ userId: byEmail.id, version: 0 });
+    expect(await validateSession(emailSession)).toMatchObject({
+      userId: byEmail.id,
+      version: 0,
+      emailVerified: true,
+    });
+
+    // A completed legacy account may hold a session with no verified contact.
+    // Product authorization is enforced separately by requireAuth.
+    const legacy = await createUser("legacy-unverified", { withPhone: false });
+    const legacySession = track(await createSession(legacy.id));
+    expect(await validateSession(legacySession)).toMatchObject({
+      userId: legacy.id,
+      version: 0,
+      emailVerified: false,
+      phoneVerified: false,
+    });
 
     const byPhone = await createUser("phone-only", { phoneVerified: true });
     const phoneSession = track(await createSession(byPhone.id));
-    expect(await validateSession(phoneSession)).toMatchObject({ userId: byPhone.id, version: 0 });
+    expect(await validateSession(phoneSession)).toMatchObject({
+      userId: byPhone.id,
+      version: 0,
+      emailVerified: false,
+      phoneVerified: true,
+    });
 
     const google = await createUser("google-only", {
       emailVerified: true,
@@ -183,7 +203,11 @@ describeDb("session security", () => {
       google: true,
     });
     const googleSession = track(await createSession(google.id));
-    expect(await validateSession(googleSession)).toMatchObject({ userId: google.id, version: 0 });
+    expect(await validateSession(googleSession)).toMatchObject({
+      userId: google.id,
+      version: 0,
+      emailVerified: true,
+    });
   });
 
   it("rejects deleted users even when the version cache is stale", async () => {

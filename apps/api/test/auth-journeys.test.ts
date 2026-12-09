@@ -547,7 +547,7 @@ describeDb("email signup journey", () => {
 });
 
 describeDb("phone signup and delivery recovery journey", () => {
-  it("verifies a phone-first account over HTTP and authenticates with the phone", async () => {
+  it("verifies a phone-first account over HTTP while keeping phone login disabled", async () => {
     const clock = { value: Date.now() };
     const { engine, sent } = makeEngine(clock);
     const app = appFor(makeServices(engine));
@@ -578,12 +578,19 @@ describeDb("phone signup and delivery recovery journey", () => {
       user: { phoneVerified: true, emailVerified: false },
     });
 
-    const login = await api(app, "POST", "/auth/login", {
+    const phoneLogin = await api(app, "POST", "/auth/login", {
       identifier: input.phone,
       password: input.password,
     });
-    expect(login.status).toBe(200);
-    track((await json(login)).token);
+    expect(phoneLogin.status).toBe(401);
+    await expectNoSession(phoneLogin);
+
+    const emailLogin = await api(app, "POST", "/auth/login", {
+      identifier: input.email,
+      password: input.password,
+    });
+    expect(emailLogin.status).toBe(200);
+    track((await json(emailLogin)).token);
   });
 
   it("recovers mock SMS failure with a one-time continuation and no email fallback", async () => {
@@ -737,8 +744,15 @@ describeDb("progressive contact verification journey", () => {
       identifier: input.phone,
       password: input.password,
     });
-    expect(phoneLogin.status).toBe(200);
-    track((await json(phoneLogin)).token);
+    expect(phoneLogin.status).toBe(401);
+    await expectNoSession(phoneLogin);
+
+    const emailLogin = await api(app, "POST", "/auth/login", {
+      identifier: input.email,
+      password: input.password,
+    });
+    expect(emailLogin.status).toBe(200);
+    track((await json(emailLogin)).token);
   });
 });
 
@@ -771,8 +785,9 @@ describeDb("login matrix", () => {
 
     for (const identifier of [
       emailUser.email,
-      phoneUser.phone as string,
-      bothUser.phone as string,
+      phoneUser.email,
+      bothUser.email,
+      unverifiedEmail.email,
     ]) {
       const login = await api(app, "POST", "/auth/login", {
         identifier,
@@ -790,11 +805,15 @@ describeDb("login matrix", () => {
         password: "password123",
       }),
       api(app, "POST", "/auth/login", {
-        identifier: unverifiedEmail.email,
+        identifier: unverifiedPhone.phone,
         password: "password123",
       }),
       api(app, "POST", "/auth/login", {
-        identifier: unverifiedPhone.phone,
+        identifier: phoneUser.phone,
+        password: "password123",
+      }),
+      api(app, "POST", "/auth/login", {
+        identifier: bothUser.phone,
         password: "password123",
       }),
       api(app, "POST", "/auth/login", {
@@ -838,12 +857,11 @@ describeDb("login matrix", () => {
     expect(phoneSend.status).toBe(200);
     const phoneVerify = await api(app, "POST", "/auth/otp/verify", {
       identifier: phoneUser.phone,
-      code: sent.sms[sent.sms.length - 1]?.code,
+      code: "123456",
       purpose: "login",
     });
-    expect(phoneVerify.status).toBe(200);
-    const otpToken = track((await json(phoneVerify)).token) as string;
-    expect(await me(app, otpToken)).toMatchObject({ user: { id: phoneUser.id } });
+    expect(phoneVerify.status).toBe(401);
+    expect(await json(phoneVerify)).not.toHaveProperty("token");
   });
 
   it("allows recovery after one failed password attempt but blocks after the window is exhausted", async () => {
@@ -919,7 +937,7 @@ describeDb("password recovery journey", () => {
       const sessions: string[] = [];
       for (let i = 0; i < 2; i++) {
         const login = await api(app, "POST", "/auth/login", {
-          identifier: kind === "email" ? user.email : user.phone,
+          identifier: user.email,
           password: "password123",
         });
         expect(login.status).toBe(200);
@@ -958,12 +976,12 @@ describeDb("password recovery journey", () => {
         expect(await me(app, session)).toEqual({ user: null });
       }
       const oldLogin = await api(app, "POST", "/auth/login", {
-        identifier: kind === "email" ? user.email : user.phone,
+        identifier: user.email,
         password: "password123",
       });
       expect(oldLogin.status).toBe(401);
       const newLogin = await api(app, "POST", "/auth/login", {
-        identifier: kind === "email" ? user.email : user.phone,
+        identifier: user.email,
         password: newPassword,
       });
       expect(newLogin.status).toBe(200);
