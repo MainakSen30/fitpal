@@ -12,6 +12,7 @@ import {
   OFFLINE_WORKOUT_AUTH_PROMPT,
   _resetOfflineWorkoutAuthorizationAdapterForTests,
   clearOfflineWorkoutAuthorizationRecord,
+  clearOfflineWorkoutAuthorizationRecordForUser,
   invalidateOfflineWorkoutAuthorization,
   isValidOfflineWorkoutAuthorizationCapability,
   revokeOfflineWorkoutAuthorizationForUser,
@@ -31,6 +32,7 @@ import {
 } from "./offline-workout-authorization";
 import {
   WORKOUT_DRAFT_OWNER_KEY,
+  recordLocalWorkoutDraftOwner,
   type WorkoutDraftOwnerStorageLike,
 } from "./workout-draft-owner";
 import type {
@@ -632,6 +634,433 @@ describe("capability validation / invalidation / races", () => {
 });
 
 describe("logout durable revocation (2B.4.7)", () => {
+  it("does not delete another user's protected record when it lands during A's cleanup (critical cross-user race)", async () => {
+    const a = validSetup();
+    const unlockedA = await unlockOfflineWorkoutAuthorization(a.deps);
+    expect(unlockedA.ok).toBe(true);
+
+    // Pause A's protected-key inspection after its marker is revoked, so B's
+    // record is already in place when A's conditional delete runs.
+    const entered = deferred();
+    const gate = deferred();
+    let paused = false;
+    const originalGet = a.deps.secureStore.getItemAsync.bind(
+      a.deps.secureStore,
+    );
+    a.deps.secureStore.getItemAsync = async (key, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY && !paused) {
+        const markerRaw = a.state.values.get(
+          offlineWorkoutAuthEpochStorageKey(USER),
+        );
+        if (
+          typeof markerRaw === "string" &&
+          markerRaw.includes('"state":"revoked"')
+        ) {
+          paused = true;
+          entered.resolve();
+          await gate.promise;
+        }
+      }
+      return originalGet(key, options);
+    };
+
+    const revokePromise = revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: a.deps.secureStore,
+      ownerStore: a.owner.store,
+      now: () => NOW + 10,
+    });
+    await entered.promise;
+
+    // B's record/marker/owner land while A's critical section is paused.
+    a.state.values.set(
+      offlineWorkoutAuthEpochStorageKey(OTHER_USER),
+      serializeOfflineWorkoutAuthorizationEpochRecord(
+        epochRecord({
+          userId: OTHER_USER,
+          authorizationGeneration: GEN2,
+          epoch: 1,
+          state: "active",
+          updatedAt: NOW + 5,
+        }),
+      ),
+    );
+    a.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(
+        record({
+          userId: OTHER_USER,
+          workoutId: OTHER_WORKOUT_ID,
+          authorizationEpoch: 1,
+          authorizationGeneration: GEN2,
+          issuedAt: NOW + 5,
+          expiresAt: NOW + 5 + TTL,
+        }),
+      ),
+    );
+    a.owner.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
+
+    gate.resolve();
+    expect(await revokePromise).toEqual({ ok: true });
+
+    const aMarker = parseOfflineWorkoutAuthorizationEpochRecord(
+      a.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(aMarker.ok).toBe(true);
+    if (aMarker.ok) expect(aMarker.record.state).toBe("revoked");
+
+    const raw = a.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(raw).toBeTruthy();
+    const parsed = JSON.parse(
+      raw as string,
+    ) as OfflineWorkoutAuthorizationRecord;
+    expect(parsed.userId).toBe(OTHER_USER);
+    expect(parsed.authorizationGeneration).toBe(GEN2);
+  });
+
+  it("does not delete another user's already-present protected record during logout (opposite ordering)", async () => {
+    const setup = validSetup();
+    // B's record already occupies the fixed key before A logs out.
+    setup.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(
+        record({
+          userId: OTHER_USER,
+          workoutId: OTHER_WORKOUT_ID,
+          authorizationEpoch: 1,
+          authorizationGeneration: GEN2,
+        }),
+      ),
+    );
+
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result).toEqual({ ok: true });
+
+    const aMarker = parseOfflineWorkoutAuthorizationEpochRecord(
+      setup.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(aMarker.ok).toBe(true);
+    if (aMarker.ok) expect(aMarker.record.state).toBe("revoked");
+
+    const raw = setup.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    expect(raw).toBeTruthy();
+    expect(
+      (JSON.parse(raw as string) as OfflineWorkoutAuthorizationRecord).userId,
+    ).toBe(OTHER_USER);
+  });
+
+  it("does not delete a legacy protected record during logout", async () => {
+    const setup = validSetup();
+    // Legacy v1 record: valid JSON but missing epoch/generation fields, so the
+    // strict parser cannot prove ownership. It must be preserved, not deleted.
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      userId: USER,
+      workoutId: WORKOUT_ID,
+      issuedAt: NOW,
+      expiresAt: NOW + TTL,
+    });
+    setup.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, legacy);
+
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(setup.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      legacy,
+    );
+  });
+
+  it("fails an in-flight unlock when the protected record is mutated during the prompted read", async () => {
+    const setup = validSetup();
+    const entered = deferred();
+    const gate = deferred();
+    const originalGet = setup.deps.secureStore.getItemAsync.bind(
+      setup.deps.secureStore,
+    );
+    let paused = false;
+    setup.deps.secureStore.getItemAsync = async (key, options) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY && !paused) {
+        paused = true;
+        entered.resolve();
+        await gate.promise;
+      }
+      return originalGet(key, options);
+    };
+
+    const unlockPromise = unlockOfflineWorkoutAuthorization(setup.deps);
+    await entered.promise;
+
+    // A protected-key mutation (compare-and-delete for this user) lands while
+    // the authenticated read is in flight.
+    const cleared = await clearOfflineWorkoutAuthorizationRecordForUser({
+      secureStore: setup.deps.secureStore,
+      userId: USER,
+    });
+    expect(cleared.ok).toBe(true);
+    gate.resolve();
+
+    const unlocked = await unlockPromise;
+    expect(unlocked.ok).toBe(false);
+  });
+
+  it("clear helper does not delete another user's protected record", async () => {
+    const setup = validSetup();
+    setup.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify(
+        record({
+          userId: OTHER_USER,
+          authorizationEpoch: 1,
+          authorizationGeneration: GEN2,
+        }),
+      ),
+    );
+    const res = await clearOfflineWorkoutAuthorizationRecordForUser({
+      secureStore: setup.deps.secureStore,
+      userId: USER,
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.status).toBe("skipped-other-user");
+    expect(setup.state.values.has(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(true);
+  });
+
+  it("revocation fails closed on max-epoch marker (no epoch reuse)", async () => {
+    const setup = validSetup();
+    // create marker at max safe integer
+    setup.state.values.set(
+      offlineWorkoutAuthEpochStorageKey(USER),
+      JSON.stringify({
+        schemaVersion: 1,
+        userId: USER,
+        epoch: Number.MAX_SAFE_INTEGER,
+        authorizationGeneration: GEN,
+        state: "active",
+        updatedAt: NOW,
+      }),
+    );
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result.ok).toBe(false);
+  });
+  it("revocation skips malformed protected record (no blind delete) after durable marker", async () => {
+    const setup = validSetup();
+    setup.state.values.set(OFFLINE_WORKOUT_AUTH_STORAGE_KEY, "{not-json");
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result).toEqual({ ok: true });
+    const marker = parseOfflineWorkoutAuthorizationEpochRecord(
+      setup.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(marker.ok && marker.record.state).toBe("revoked");
+    // malformed record left untouched (best-effort only, never blind delete)
+    expect(setup.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(
+      "{not-json",
+    );
+  });
+
+  it("revocation skips missing protected record but still durably revokes marker", async () => {
+    const setup = validSetup();
+    setup.state.values.delete(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result).toEqual({ ok: true });
+    const marker = parseOfflineWorkoutAuthorizationEpochRecord(
+      setup.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(marker.ok && marker.record.state).toBe("revoked");
+  });
+
+  it("revocation fails closed on malformed/unreadable owner record (no owner delete)", async () => {
+    const setup = validSetup();
+    setup.owner.values.set(WORKOUT_DRAFT_OWNER_KEY, "{broken");
+    const result = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe("owner-storage-error");
+    expect(setup.owner.values.get(WORKOUT_DRAFT_OWNER_KEY)).toBe("{broken");
+  });
+
+  it("owner write racing compare-and-clear does not delete the newer owner record", async () => {
+    const setup = validSetup();
+    const entered = deferred();
+    const gate = deferred();
+    let paused = false;
+    const origGet = setup.owner.store.getItemAsync.bind(setup.owner.store);
+    setup.owner.store.getItemAsync = async (key) => {
+      if (key === WORKOUT_DRAFT_OWNER_KEY && !paused) {
+        paused = true;
+        entered.resolve();
+        await gate.promise;
+      }
+      return origGet(key);
+    };
+
+    const revokePromise = revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    await entered.promise;
+
+    // A newer owner write for B is issued while A's compare-and-clear is
+    // paused inside the owner-key critical section; serialization makes it
+    // wait, so the stale clear cannot delete it.
+    const writePromise = recordLocalWorkoutDraftOwner(
+      OTHER_USER,
+      setup.owner.store,
+    );
+
+    gate.resolve();
+    expect(await revokePromise).toEqual({ ok: true });
+    expect(await writePromise).toBe(true);
+
+    const finalOwner = await origGet(WORKOUT_DRAFT_OWNER_KEY);
+    expect(finalOwner).toContain(OTHER_USER);
+  });
+
+  it("unlock fails closed when revocation happens during async draft read (stale unlock)", async () => {
+    const setup = validSetup();
+    // Pause draft read.
+    const entered = (() => {
+      let resolve!: () => void;
+      return {
+        promise: new Promise<void>((r) => {
+          resolve = r;
+        }),
+        resolve,
+      };
+    })();
+    const gate = (() => {
+      let resolve!: () => void;
+      return {
+        promise: new Promise<void>((r) => {
+          resolve = r;
+        }),
+        resolve,
+      };
+    })();
+    setup.deps.draftStorage.read = async (userId: string) => {
+      entered.resolve();
+      await gate.promise;
+      return { kind: "ok" as const, document: draftDoc() };
+    };
+
+    const unlockPromise = unlockOfflineWorkoutAuthorization(setup.deps);
+    await entered.promise;
+    const revoked = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(revoked).toEqual({ ok: true });
+    gate.resolve();
+    const unlocked = await unlockPromise;
+    expect(unlocked.ok).toBe(false);
+  });
+
+  it("revocation during unlock after protected read but before issuance denies (no stale capability)", async () => {
+    const setup = validSetup();
+    // Pause owner read (after protected record read).
+    const entered = (() => {
+      let resolve!: () => void;
+      return {
+        promise: new Promise<void>((r) => {
+          resolve = r;
+        }),
+        resolve,
+      };
+    })();
+    const gate = (() => {
+      let resolve!: () => void;
+      return {
+        promise: new Promise<void>((r) => {
+          resolve = r;
+        }),
+        resolve,
+      };
+    })();
+    const origGet = setup.owner.store.getItemAsync.bind(setup.owner.store);
+    let ownerGets = 0;
+    setup.owner.store.getItemAsync = async (key: string) => {
+      ownerGets += 1;
+      if (ownerGets === 1) {
+        entered.resolve();
+        await gate.promise;
+      }
+      return origGet(key);
+    };
+    const unlockPromise = unlockOfflineWorkoutAuthorization(setup.deps);
+    await entered.promise;
+    const revoked = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 10,
+    });
+    expect(revoked).toEqual({ ok: true });
+    gate.resolve();
+    const unlocked = await unlockPromise;
+    expect(unlocked.ok).toBe(false);
+  });
+
+  it("clear helper skips unreadable protected record (no blind delete)", async () => {
+    const setup = validSetup();
+    setup.deps.secureStore.getItemAsync = async (key: string) => {
+      if (key === OFFLINE_WORKOUT_AUTH_STORAGE_KEY) throw new Error("no-auth");
+      return setup.state.values.get(key) ?? null;
+    };
+    const res = await clearOfflineWorkoutAuthorizationRecordForUser({
+      secureStore: setup.deps.secureStore,
+      userId: USER,
+    });
+    expect(res.ok).toBe(false);
+  });
+  it("overlapping logout retries are serialized/tokenized (no stale barrier release)", async () => {
+    const setup = validSetup();
+    // Two revocations for same user race; both should resolve without leaving barrier stuck.
+    const [a, b] = await Promise.all([
+      revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        now: () => NOW + 10,
+      }),
+      revokeOfflineWorkoutAuthorizationForUser(USER, {
+        secureStore: setup.deps.secureStore,
+        ownerStore: setup.owner.store,
+        now: () => NOW + 11,
+      }),
+    ]);
+    expect(a.ok || b.ok).toBe(true);
+    // A subsequent revocation still works (barrier not stuck).
+    const c = await revokeOfflineWorkoutAuthorizationForUser(USER, {
+      secureStore: setup.deps.secureStore,
+      ownerStore: setup.owner.store,
+      now: () => NOW + 12,
+    });
+    expect(c).toEqual({ ok: true });
+  });
+
   it("revokes active marker, invalidates capability, clears only matching owner, and keeps draft intact", async () => {
     const { deps, owner, draft } = validSetup();
     const unlocked = await unlockOfflineWorkoutAuthorization(deps);
