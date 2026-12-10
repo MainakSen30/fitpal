@@ -24,6 +24,9 @@ process.env.GOOGLE_CLIENT_SECRET = "phase7-test-client-secret";
 process.env.GOOGLE_REDIRECT_URI = "http://localhost:3011/api/v1/auth/google/callback";
 process.env.MOBILE_OAUTH_SCHEMES = "exp,fitpal";
 
+const hasDb = Boolean(process.env.TEST_DATABASE_URL);
+const describeDb = hasDb ? describe : describe.skip;
+
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 const run = crypto.randomUUID().slice(0, 8);
@@ -322,7 +325,7 @@ afterAll(async () => {
   }
 });
 
-describe("Google OAuth state and callback", () => {
+describeDb("Google OAuth state and callback", () => {
   it("uses opaque server-side state and completes a web callback once", async () => {
     const { service, store, google } = makeService();
     const app = appFor(service);
@@ -503,7 +506,7 @@ describe("Google OAuth state and callback", () => {
   });
 });
 
-describe("OIDC ID-token validation", () => {
+describeDb("OIDC ID-token validation", () => {
   const cases: Array<{
     name: string;
     claims: Record<string, unknown>;
@@ -583,7 +586,7 @@ describe("OIDC ID-token validation", () => {
   });
 });
 
-describe("account linking", () => {
+describeDb("account linking", () => {
   it("authenticates an existing Google identity without overwriting its data", async () => {
     const created = await createGoogleUser("linked", {
       sessionVersion: 3,
@@ -767,7 +770,7 @@ describe("account linking", () => {
   });
 });
 
-describe("mobile one-time exchange", () => {
+describeDb("mobile one-time exchange", () => {
   async function mobileCallback(
     service: GoogleOAuthService,
     google: ReturnType<typeof makeService>["google"],
