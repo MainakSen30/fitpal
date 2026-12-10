@@ -262,7 +262,8 @@ Never commit `.env` files. Values below are names, purposes, and documented loca
 | --- | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | Web API origin; baked into the Next.js bundle | No | `http://localhost:3011` in `.env.example`; source fallback is `http://localhost:3001`. `apps/web/lib/auth.ts` has no fallback. |
 | `EXPO_PUBLIC_API_URL` | Mobile API origin in production builds | Production builds | `http://localhost:3011` in `apps/mobile/.env.example`; development derives the host from Metro `hostUri` |
-| `TEST_DATABASE_URL` | Disposable database used by DB-backed API tests | No; tests skip DB suites without it | Not in `.env.example`; CI sets it to `fitpal_test` |
+| `TEST_DATABASE_URL` | Disposable PostgreSQL database used by API tests | Yes for API tests | Not in `.env.example`; must name `fitpal_test` or `fitpal_test_*` |
+| `TEST_REDIS_URL` | Isolated Redis logical database used by API tests | Yes for API tests | Not in `.env.example`; must select a non-zero DB such as `redis://localhost:6379/15` |
 | `OPENAI_API_KEY` | Used only if `@fitpal/ai` is imported | No for current API/web/mobile run | Empty in template; API does not use `packages/ai` |
 | `ANTHROPIC_API_KEY` | Exported by the AI client | No for current API/web/mobile run | Empty in template; no consumer found |
 
@@ -474,11 +475,13 @@ bun run --cwd packages/shared typecheck
 
 ### API integration tests
 
-DB-backed API suites are skipped unless `TEST_DATABASE_URL` is set. CI uses PostgreSQL on `5432`, Redis on `6379`, applies migrations to a `fitpal_test` database, and runs:
+API tests require explicit, isolated test resources. The test setup refuses to run without `TEST_DATABASE_URL` and `TEST_REDIS_URL`; it never falls back to `DATABASE_URL`, the normal Redis connection, or localhost defaults. The PostgreSQL database must be a disposable `fitpal_test` database with migrations already applied. The Redis URL must select a non-zero logical database (for example `/15`), isolating test keys from application sessions.
+
+CI uses PostgreSQL on `5432`, Redis on `6379`, applies migrations to a `fitpal_test` database, and runs:
 
 ```bash
 TEST_DATABASE_URL=postgres://fitpal:<your-local-password>@localhost:5432/fitpal_test \
-REDIS_URL=redis://localhost:6379 \
+TEST_REDIS_URL=redis://localhost:6379/15 \
 OTP_PEPPER=test-only-otp-pepper-at-least-32-characters-long \
 SMS_MODE=mock \
 TZ=UTC \
