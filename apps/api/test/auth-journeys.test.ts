@@ -1021,7 +1021,10 @@ describeDb("password recovery journey", () => {
       expect(await json(ignored)).toEqual({ success: true });
     }
     expect(await latestChallenge(googleOnly.id, "password_recovery")).toBeUndefined();
-    expect(await latestChallenge(unverifiedEmail.id, "password_recovery")).toBeUndefined();
+    expect(await latestChallenge(unverifiedEmail.id, "password_recovery")).toMatchObject({
+      destination: unverifiedEmail.email,
+      status: "active",
+    });
     expect(await latestChallenge(unverifiedPhone.id, "phone_password_recovery")).toBeUndefined();
 
     await api(app, "POST", "/auth/recovery/send", { identifier: user.email });

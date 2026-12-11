@@ -10,6 +10,7 @@ import { afterAll, describe, expect, it } from "bun:test";
 import crypto from "node:crypto";
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { Hono } from "hono";
+import { app as productApp } from "../src/app";
 import { db } from "../src/db";
 import { redis } from "../src/lib/redis";
 import { createAuthRoutes } from "../src/routes/auth";
@@ -21,7 +22,7 @@ import { OtpEngine } from "../src/services/otp/engine";
 import { noIpLimiter } from "../src/services/otp/ip-limit";
 import type { OtpPurpose } from "../src/services/otp/types";
 import { createRecoveryService, type RecoveryService } from "../src/services/recovery";
-import { signupService } from "../src/services/signup";
+import { createSignupService, signupService } from "../src/services/signup";
 
 const hasDb = Boolean(process.env.TEST_DATABASE_URL);
 const describeDb = hasDb ? describe : describe.skip;
@@ -201,7 +202,7 @@ afterAll(async () => {
 });
 
 describeDb("verified-email password recovery", () => {
-  it("locates the account by email or phone but always sends to the stored verified email", async () => {
+  it("locates eligible accounts by email or phone and always sends to the stored email", async () => {
     const emailUser = await createUser("email-eligible", { emailVerified: true });
     const phoneUser = await createUser("phone-eligible", {
       emailVerified: true,
@@ -236,10 +237,10 @@ describeDb("verified-email password recovery", () => {
     }
 
     expect(sent.email.map((item) => item.to).sort()).toEqual(
-      [emailUser.email, phoneUser.email].sort(),
+      [emailUser.email, phoneUser.email, unverifiedEmail.email].sort(),
     );
     expect(sent.sms).toEqual([]);
-    for (const user of [emailUser, phoneUser]) {
+    for (const user of [emailUser, phoneUser, unverifiedEmail]) {
       const challenge = await latestChallenge(user.id, "password_recovery");
       expect(challenge).toMatchObject({
         channel: "email",
@@ -247,7 +248,7 @@ describeDb("verified-email password recovery", () => {
         status: "active",
       });
     }
-    for (const userId of [unverifiedEmail.id, unverifiedPhone.id, googleOnly.id]) {
+    for (const userId of [unverifiedPhone.id, googleOnly.id]) {
       expect(await latestChallenge(userId, "password_recovery")).toBeUndefined();
       expect(await latestChallenge(userId, "phone_password_recovery")).toBeUndefined();
     }
@@ -574,5 +575,135 @@ describeDb("verified-email password recovery", () => {
     });
     expect(reset.status).toBe(410);
     expect(await json(reset)).toMatchObject({ code: "RECOVERY_LINK_FLOW_DISABLED" });
+  });
+});
+
+describeDb("legacy unverified recovery", () => {
+  it("recovers an unverified legacy account without verifying email or granting product access", async () => {
+    const user = await createUser("legacy-unverified", { emailVerified: false });
+    const oldSession = track(await createSession(user.id));
+    const { engine, sent, clock } = makeEngine();
+    const recovery = makeService(engine, clock);
+    const app = appFor(engine, recovery);
+
+    await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
+    const recoveryCode = sent.email.find(
+      (item) => item.to === user.email && item.purpose === "password_recovery",
+    )?.code as string;
+    expect(recoveryCode).toMatch(/^\d{6}$/);
+
+    const grant = await issueGrant(app, user.email, recoveryCode);
+    const reset = await api(app, "POST", "/auth/recovery/reset", {
+      resetToken: grant,
+      newPassword: "new-password123",
+    });
+    expect(reset.status).toBe(200);
+    expect(await json(reset)).toEqual({ success: true });
+
+    const updated = await currentUser(user.id);
+    expect(updated?.emailVerified).toBe(false);
+    expect(updated?.sessionVersion).toBe(1);
+    expect(await verify("new-password123", updated?.passwordHash as string)).toBe(true);
+    expect(await verify("old-password123", updated?.passwordHash as string)).toBe(false);
+    expect(await validateSession(oldSession)).toBeNull();
+
+    const oldLogin = await api(app, "POST", "/auth/login", {
+      identifier: user.email,
+      password: "old-password123",
+    });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await api(app, "POST", "/auth/login", {
+      identifier: user.email,
+      password: "new-password123",
+    });
+    expect(newLogin.status).toBe(200);
+    const freshSession = track((await json(newLogin)).token as string);
+    expect((await api(productApp, "GET", "/workouts", undefined, {
+      Authorization: `Bearer ${freshSession}`,
+    })).status).toBe(403);
+
+    const signup = createSignupService(engine);
+    await signup.requestLaterVerification(user.id, "email");
+    const verificationCode = sent.email.filter(
+      (item) => item.to === user.email && item.purpose === "email_verification",
+    ).at(-1)?.code as string;
+    const verified = await signup.verifyLaterVerification(user.id, {
+      channel: "email",
+      code: verificationCode,
+    });
+    expect(verified.user).toMatchObject({ emailVerified: true });
+  });
+
+  it("rejects pending signups and accounts without a usable stored email", async () => {
+    const pending = await createUser("legacy-pending");
+    await db.insert(otpChallenges).values({
+      id: crypto.randomUUID(),
+      userId: pending.id,
+      destination: pending.email,
+      channel: "email",
+      purpose: "signup_email_verification",
+      codeHash: "a".repeat(64),
+      status: "active",
+      expiresAt: new Date(Date.now() + 600_000),
+    });
+
+    const invalidEmail = `invalid-email-${run}`;
+    createdEmails.push(invalidEmail);
+    const [noEmailUser] = await db.insert(users).values({
+      email: invalidEmail,
+      name: "Invalid stored email",
+      phone: phone(),
+      phoneVerified: true,
+      passwordHash: await hash("old-password123", 4),
+      emailVerified: false,
+    }).returning();
+    createdUserIds.push(noEmailUser.id);
+
+    const { engine, sent, clock } = makeEngine();
+    const app = appFor(engine, makeService(engine, clock));
+
+    const pendingResponse = await api(app, "POST", "/auth/recovery/send", {
+      identifier: pending.email,
+    });
+    expect(pendingResponse.status).toBe(200);
+    expect(await json(pendingResponse)).toEqual({ success: true });
+
+    const noEmailResponse = await api(app, "POST", "/auth/recovery/send", {
+      identifier: noEmailUser.phone,
+    });
+    expect(noEmailResponse.status).toBe(200);
+    expect(await json(noEmailResponse)).toEqual({ success: true });
+
+    expect(sent.email).toHaveLength(0);
+    expect(await latestChallenge(pending.id, "password_recovery")).toBeUndefined();
+    expect(await latestChallenge(noEmailUser.id, "password_recovery")).toBeUndefined();
+  });
+
+  it("keeps recovery OTP state isolated from email verification", async () => {
+    const user = await createUser("legacy-isolation", { emailVerified: false });
+    const { engine, sent, clock } = makeEngine();
+    const app = appFor(engine, makeService(engine, clock));
+
+    await engine.send({
+      userId: user.id,
+      destination: user.email,
+      channel: "email",
+      purpose: "email_verification",
+    });
+    const verificationCode = sent.email.at(-1)?.code as string;
+    await api(app, "POST", "/auth/recovery/send", { identifier: user.email });
+    const recoveryCode = sent.email.filter(
+      (item) => item.to === user.email && item.purpose === "password_recovery",
+    ).at(-1)?.code as string;
+    await issueGrant(app, user.email, recoveryCode);
+
+    expect((await latestChallenge(user.id, "email_verification"))?.status).toBe("active");
+    expect(await engine.verify({
+      userId: user.id,
+      destination: user.email,
+      channel: "email",
+      purpose: "email_verification",
+      code: verificationCode,
+    })).toEqual({ status: "success" });
   });
 });
