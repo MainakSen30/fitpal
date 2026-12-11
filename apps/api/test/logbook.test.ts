@@ -497,7 +497,12 @@ describeApi("logbook API", () => {
     const timezone = "America/Los_Angeles";
     const todayKey = localDateKey(new Date(), timezone);
     const todayStart = zonedDayStart(todayKey, timezone).toISOString();
-    const yesterdayStart = zonedDayStart(addDays(todayKey, -1), timezone).toISOString();
+    // Use a day that is always in the previous Monday-start week. "Yesterday"
+    // is in the current week on every day except Monday.
+    const previousWeekDayStart = zonedDayStart(
+      addDays(weekStart(todayKey), -1),
+      timezone,
+    ).toISOString();
 
     await addWorkout(user.id, {
       completedAt: new Date(new Date(todayStart).getTime() + 60 * 60_000).toISOString(),
@@ -523,7 +528,7 @@ describeApi("logbook API", () => {
       ],
     });
     await addWorkout(user.id, {
-      completedAt: new Date(new Date(yesterdayStart).getTime() + 60 * 60_000).toISOString(),
+      completedAt: new Date(new Date(previousWeekDayStart).getTime() + 60 * 60_000).toISOString(),
       exercises: [
         {
           exerciseId: bench.id,
