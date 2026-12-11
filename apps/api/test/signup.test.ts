@@ -35,7 +35,7 @@ process.env.CLIENT_URL = "http://localhost:3002";
 process.env.SMS_MODE = "mock";
 
 const { app } = await import("../src/app");
-const { destroySession, loginWithPassword } = await import("../src/services/auth");
+const { createSession, destroySession, loginWithPassword, validateSession } = await import("../src/services/auth");
 
 const pepper = "test-only-otp-pepper-at-least-32-characters-long";
 const run = crypto.randomUUID().slice(0, 8);
@@ -118,10 +118,18 @@ async function signupApi(method: string, path: string, payload?: unknown, header
   });
 }
 
-async function smsRecoveryApi(method: string, path: string, payload?: unknown) {
+async function smsRecoveryApi(
+  method: string,
+  path: string,
+  payload?: unknown,
+  headers: Record<string, string> = {},
+) {
   return smsRecoveryApp.request(`/api/v1${path}`, {
     method,
-    headers: payload === undefined ? {} : { "Content-Type": "application/json" },
+    headers: {
+      ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
+      ...headers,
+    },
     ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
   });
 }
@@ -822,6 +830,166 @@ describeDb("resend, locks and delivery failures", () => {
     });
     expect(verified.status).toBe(200);
     track((await json(verified)).token);
+  });
+});
+
+describeDb("privilege transition session invalidation", () => {
+  it("invalidates restricted sessions on email verification and keeps unrelated sessions", async () => {
+    const input = body("privilege-email");
+    const passwordHash = await hash("password123", 4);
+    const [user] = await db.insert(users).values({
+      email: input.email,
+      name: input.name,
+      phone: input.phone,
+      passwordHash,
+      emailVerified: false,
+      phoneVerified: false,
+    }).returning();
+    const otherInput = body("privilege-other");
+    const [other] = await db.insert(users).values({
+      email: otherInput.email,
+      name: otherInput.name,
+      passwordHash,
+      emailVerified: true,
+      phoneVerified: false,
+    }).returning();
+
+    const oldSession = track(await createSession(user.id)) as string;
+    const otherSession = track(await createSession(other.id)) as string;
+
+    const sent = await signupApi("POST", "/auth/verification/send", { channel: "email" }, {
+      Authorization: `Bearer ${oldSession}`,
+    });
+    expect(sent.status).toBe(200);
+    const code = routeCodes[routeCodes.length - 1] as string;
+    const verified = await signupApi("POST", "/auth/verification/verify", {
+      channel: "email",
+      code,
+    }, { Authorization: `Bearer ${oldSession}` });
+    expect(verified.status).toBe(200);
+
+    const [after] = await db.select().from(users).where(eq(users.id, user.id));
+    expect(after).toMatchObject({ emailVerified: true, sessionVersion: 1 });
+    expect(await validateSession(oldSession)).toBeNull();
+    expect((await api("GET", "/workouts", undefined, {
+      Authorization: `Bearer ${oldSession}`,
+    })).status).toBe(401);
+    expect(await validateSession(otherSession)).not.toBeNull();
+
+    const login = await api("POST", "/auth/login", {
+      identifier: input.email,
+      password: "password123",
+    });
+    expect(login.status).toBe(200);
+    const freshSession = track((await json(login)).token) as string;
+    expect(await validateSession(freshSession)).toMatchObject({
+      userId: user.id,
+      version: 1,
+      emailVerified: true,
+    });
+    expect((await api("GET", "/workouts", undefined, {
+      Authorization: `Bearer ${freshSession}`,
+    })).status).toBe(200);
+  });
+
+  it("does not bump again when email verification is repeated", async () => {
+    const input = body("privilege-repeat");
+    const [user] = await db.insert(users).values({
+      email: input.email,
+      name: input.name,
+      phone: input.phone,
+      passwordHash: await hash("password123", 4),
+      emailVerified: false,
+    }).returning();
+    const session = track(await createSession(user.id)) as string;
+
+    await signupApi("POST", "/auth/verification/send", { channel: "email" }, {
+      Authorization: `Bearer ${session}`,
+    });
+    const code = routeCodes[routeCodes.length - 1] as string;
+    expect((await signupApi("POST", "/auth/verification/verify", {
+      channel: "email",
+      code,
+    }, { Authorization: `Bearer ${session}` })).status).toBe(200);
+
+    const [afterFirst] = await db.select().from(users).where(eq(users.id, user.id));
+    expect(afterFirst.sessionVersion).toBe(1);
+    const fresh = track(await createSession(user.id)) as string;
+
+    const repeated = await signupApi("POST", "/auth/verification/verify", {
+      channel: "email",
+      code,
+    }, { Authorization: `Bearer ${fresh}` });
+    expect(repeated.status).toBe(200);
+    expect(await json(repeated)).toMatchObject({ alreadyVerified: true });
+
+    const [afterRepeat] = await db.select().from(users).where(eq(users.id, user.id));
+    expect(afterRepeat.sessionVersion).toBe(1);
+    expect(await validateSession(fresh)).not.toBeNull();
+  });
+
+  it("keeps phone verification from invalidating sessions or granting product access", async () => {
+    const input = body("privilege-phone");
+    const [user] = await db.insert(users).values({
+      email: input.email,
+      name: input.name,
+      phone: input.phone,
+      passwordHash: await hash("password123", 4),
+      emailVerified: false,
+      phoneVerified: false,
+    }).returning();
+    const session = track(await createSession(user.id)) as string;
+
+    const sent = await smsRecoveryApi("POST", "/auth/verification/send", { channel: "sms" }, {
+      Authorization: `Bearer ${session}`,
+    });
+    expect(sent.status).toBe(200);
+    const code = smsCodes[smsCodes.length - 1] as string;
+    const verified = await smsRecoveryApi("POST", "/auth/verification/verify", {
+      channel: "sms",
+      code,
+    }, { Authorization: `Bearer ${session}` });
+    expect(verified.status).toBe(200);
+
+    const [after] = await db.select().from(users).where(eq(users.id, user.id));
+    expect(after).toMatchObject({
+      emailVerified: false,
+      phoneVerified: true,
+      sessionVersion: 0,
+    });
+    expect(await validateSession(session)).not.toBeNull();
+    expect((await api("GET", "/workouts", undefined, {
+      Authorization: `Bearer ${session}`,
+    })).status).toBe(403);
+  });
+
+  it("serializes concurrent email verification to one version increment", async () => {
+    const input = body("privilege-concurrent");
+    const [user] = await db.insert(users).values({
+      email: input.email,
+      name: input.name,
+      phone: input.phone,
+      passwordHash: await hash("password123", 4),
+      emailVerified: false,
+    }).returning();
+    const session = track(await createSession(user.id)) as string;
+    const { engine, codes } = makeEngine({ value: Date.now() });
+    const service = createSignupService(engine);
+    await service.requestLaterVerification(user.id, "email");
+    const code = codes[codes.length - 1] as string;
+
+    const results = await Promise.allSettled([
+      service.verifyLaterVerification(user.id, { channel: "email", code }),
+      service.verifyLaterVerification(user.id, { channel: "email", code }),
+    ]);
+    const transitions = results.filter(
+      (result) => result.status === "fulfilled" && result.value.alreadyVerified === false,
+    );
+    expect(transitions.length).toBeLessThanOrEqual(1);
+
+    const [after] = await db.select().from(users).where(eq(users.id, user.id));
+    expect(after).toMatchObject({ emailVerified: true, sessionVersion: 1 });
+    expect(await validateSession(session)).toBeNull();
   });
 });
 

@@ -8,7 +8,7 @@ import { SignJWT, importPKCS8 } from "jose";
 import { db } from "../src/db";
 import { redis } from "../src/lib/redis";
 import { createAuthRoutes } from "../src/routes/auth";
-import { validateSession } from "../src/services/auth";
+import { createSession, validateSession } from "../src/services/auth";
 import {
   createGoogleOAuthService,
   type GoogleOAuthService,
@@ -629,6 +629,8 @@ describeDb("account linking", () => {
     });
     const originalHash = created.passwordHash;
     const originalPhone = created.phone;
+    const preLinkSession = await createSession(created.id);
+    createdSessions.push(preLinkSession);
     const { service, google } = makeService();
     const app = appFor(service);
     const first = await startOAuth(app);
@@ -660,7 +662,9 @@ describeDb("account linking", () => {
     expect(responses[1].headers.get("location")?.startsWith("fitpal://auth/callback?code=")).toBe(
       true,
     );
-    for (const response of responses) sessionFromCookie(response);
+    const linkedSessions = responses
+      .map(sessionFromCookie)
+      .filter((value): value is string => Boolean(value));
 
     const matches = await db.select().from(users).where(eq(users.email, created.email));
     expect(matches).toHaveLength(1);
@@ -672,8 +676,60 @@ describeDb("account linking", () => {
       passwordHash: originalHash,
       phone: originalPhone,
       name: created.name,
+      sessionVersion: 1,
     });
     expect(await verify("password123", originalHash as string)).toBe(true);
+    expect(await validateSession(preLinkSession)).toBeNull();
+    expect(linkedSessions.length).toBeGreaterThan(0);
+    for (const session of linkedSessions) {
+      expect(await validateSession(session)).toMatchObject({
+        userId: created.id,
+        version: 1,
+        emailVerified: true,
+      });
+    }
+  });
+
+  it("invalidates existing sessions when linking Google to an already verified account", async () => {
+    const created = await createPasswordUser("link-verified", {
+      emailVerified: true,
+      phoneVerified: true,
+    });
+    const oldSession = await createSession(created.id);
+    createdSessions.push(oldSession);
+    const { service, google } = makeService();
+    const app = appFor(service);
+    const started = await startOAuth(app);
+    google.tokensByCode.set(
+      "link-verified-code",
+      await signIdToken({
+        nonce: started.nonce,
+        sub: sub("link-verified"),
+        email: created.email,
+      }),
+    );
+
+    const response = await api(
+      app,
+      "GET",
+      callbackPath(started.state, { code: "link-verified-code" }),
+    );
+    expect(response.headers.get("location")).toBe("http://localhost:3002/dashboard");
+    const linkedSession = sessionFromCookie(response);
+    expect(linkedSession).toBeTruthy();
+
+    const [after] = await db.select().from(users).where(eq(users.id, created.id));
+    expect(after).toMatchObject({
+      googleId: sub("link-verified"),
+      emailVerified: true,
+      sessionVersion: 1,
+    });
+    expect(await validateSession(oldSession)).toBeNull();
+    expect(await validateSession(linkedSession as string)).toMatchObject({
+      userId: created.id,
+      version: 1,
+      emailVerified: true,
+    });
   });
 
   it("refuses pending accounts and mismatched or conflicting identities", async () => {
