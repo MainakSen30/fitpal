@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { users, type User } from "@fitpal/database";
 import crypto from "node:crypto";
 import { createRemoteJWKSet, jwtVerify } from "jose";
@@ -247,7 +247,14 @@ async function resolveGoogleUser(identity: GoogleIdentity, now: number): Promise
 
     const [updated] = await db
       .update(users)
-      .set({ googleId: identity.sub, emailVerified: true, updatedAt: new Date(now) })
+      .set({
+        googleId: identity.sub,
+        emailVerified: true,
+        // Linking a new credential is a security-state change: invalidate all
+        // sessions issued before it, including when email was already verified.
+        sessionVersion: sql`${users.sessionVersion} + 1`,
+        updatedAt: new Date(now),
+      })
       .where(and(eq(users.id, byEmail.id), isNull(users.googleId)))
       .returning();
     if (updated) return updated;

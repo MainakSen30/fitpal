@@ -1,7 +1,7 @@
 import { hash } from "@node-rs/bcrypt";
 import { otpChallenges, users, type User } from "@fitpal/database";
 import crypto from "node:crypto";
-import { and, desc, eq, gt, inArray, or } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { ApiError, API_ERROR_CODES as CODES } from "../lib/errors";
 import { createSession } from "./auth";
@@ -187,7 +187,17 @@ async function setVerified(userId: string, channel: SignupChannel, user: User) {
   const now = new Date();
   const [updated] = await db
     .update(users)
-    .set(channel === "email" ? { emailVerified: true, updatedAt: now } : { phoneVerified: true, updatedAt: now })
+    .set(
+      channel === "email"
+        ? {
+            emailVerified: true,
+            // A verification transition changes product authorization. Invalidate
+            // every session issued under the previous security state atomically.
+            sessionVersion: sql`${users.sessionVersion} + 1`,
+            updatedAt: now,
+          }
+        : { phoneVerified: true, updatedAt: now },
+    )
     .where(
       and(
         eq(users.id, userId),
