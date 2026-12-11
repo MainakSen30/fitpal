@@ -6,6 +6,7 @@ import { db } from "../db";
 import { ApiError, API_ERROR_CODES as CODES } from "../lib/errors";
 import { applyPasswordChange, setCachedSessionVersion } from "./auth";
 import { normalizeLoginIdentifier } from "./login";
+import { isPendingSignupUser } from "./pending-account";
 import { loadOtpConfig } from "./otp/config";
 import { otpEngine as defaultOtpEngine, type OtpEngine } from "./otp/engine";
 import type { VerifyOtpResult } from "./otp/types";
@@ -82,7 +83,6 @@ async function findRecoverableUser(identifier: string): Promise<RecoverableUser 
     .select({
       id: users.id,
       email: users.email,
-      emailVerified: users.emailVerified,
       phoneVerified: users.phoneVerified,
       passwordHash: users.passwordHash,
     })
@@ -90,9 +90,15 @@ async function findRecoverableUser(identifier: string): Promise<RecoverableUser 
     .where(eq(column, normalized.value))
     .limit(1);
 
-  if (!user?.passwordHash || !user.emailVerified) return null;
+  if (!user?.passwordHash) return null;
   if (normalized.kind === "sms" && !user.phoneVerified) return null;
-  return { id: user.id, email: user.email.trim().toLowerCase() };
+  // Completed legacy accounts may still have an unverified email. Pending
+  // signups must finish signup instead of using recovery as a bypass.
+  if (await isPendingSignupUser(user.id)) return null;
+
+  const storedEmail = normalizeLoginIdentifier(user.email);
+  if (!storedEmail || storedEmail.kind !== "email") return null;
+  return { id: user.id, email: storedEmail.value };
 }
 
 export function createRecoveryService(deps: RecoveryDeps = {}) {
