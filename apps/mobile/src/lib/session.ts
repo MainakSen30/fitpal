@@ -43,6 +43,31 @@ export function isSessionUser(value: unknown): value is SessionUser {
   return typeof user.id === 'string' && user.id.length > 0;
 }
 
+export type SessionAccessState =
+  | 'loading'
+  | 'unauthenticated'
+  | 'error'
+  | 'unresolved'
+  | 'restricted'
+  | 'verified';
+
+/**
+ * Fail-closed product-access classification. Only a validated user with the
+ * literal boolean emailVerified === true is verified; missing or malformed
+ * verification data is unresolved, never verified.
+ */
+export function classifySessionAccess(state: SessionSnapshot): SessionAccessState {
+  if (state.status === 'loading') return 'loading';
+  if (state.status === 'unauthenticated') return 'unauthenticated';
+  if (state.status === 'error') return 'error';
+
+  if (!isSessionUser(state.user)) return 'unresolved';
+  const emailVerified = (state.user as { emailVerified?: unknown }).emailVerified;
+  if (emailVerified === true) return 'verified';
+  if (emailVerified === false) return 'restricted';
+  return 'unresolved';
+}
+
 export const secureSessionStorage: SessionStorage = {
   readToken: () => SecureStore.getItemAsync(AUTH_TOKEN_KEY),
   saveToken: (token) => SecureStore.setItemAsync(AUTH_TOKEN_KEY, token),
