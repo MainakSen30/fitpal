@@ -421,6 +421,55 @@ describe("unlockOfflineWorkoutAuthorization", () => {
     ).toEqual({ ok: false, reason: "legacy-authorization-record" });
   });
 
+  it("rejects legacy v2 records without mutating record, marker, owner, draft or operations", async () => {
+    const rec = record();
+    const epoch = epochRecord();
+    const secure = makeSecureStore({
+      [OFFLINE_WORKOUT_AUTH_STORAGE_KEY]: JSON.stringify({
+        schemaVersion: 2,
+        userId: rec.userId,
+        workoutId: rec.workoutId,
+        issuedAt: rec.issuedAt,
+        expiresAt: rec.expiresAt,
+        authorizationEpoch: rec.authorizationEpoch,
+        authorizationGeneration: rec.authorizationGeneration,
+      }),
+      [offlineWorkoutAuthEpochStorageKey(USER)]:
+        serializeOfflineWorkoutAuthorizationEpochRecord(epoch),
+    });
+    const owner = makeOwnerStore({ [WORKOUT_DRAFT_OWNER_KEY]: ownerRaw(USER) });
+    const draftDocument = draftDoc({
+      status: "completed",
+      pendingOps: [
+        {
+          type: "complete-workout",
+          workoutId: WORKOUT_ID,
+          state: "pending",
+        },
+      ],
+    });
+    const draft = makeDraftStorage({ kind: "ok", document: draftDocument });
+    const recordBefore = secure.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY);
+    const epochBefore = secure.state.values.get(offlineWorkoutAuthEpochStorageKey(USER));
+    const ownerBefore = owner.values.get(WORKOUT_DRAFT_OWNER_KEY);
+    const operationsBefore = structuredClone(draftDocument.pendingOperations);
+
+    const result = await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: owner.store,
+      draftStorage: draft,
+      now: () => NOW,
+    });
+
+    expect(result).toEqual({ ok: false, reason: "legacy-authorization-record" });
+    expect(secure.state.values.get(OFFLINE_WORKOUT_AUTH_STORAGE_KEY)).toBe(recordBefore);
+    expect(secure.state.values.get(offlineWorkoutAuthEpochStorageKey(USER))).toBe(epochBefore);
+    expect(owner.values.get(WORKOUT_DRAFT_OWNER_KEY)).toBe(ownerBefore);
+    expect(draftDocument.pendingOperations).toEqual(operationsBefore);
+    expect(secure.state.setCalls).toHaveLength(0);
+    expect(secure.state.deleteCalls).toHaveLength(0);
+  });
+
   it("rejects owner/draft mismatch, missing/corrupt draft, wrong workout, and completed-finalized", async () => {
     const a = validSetup();
     a.owner.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));

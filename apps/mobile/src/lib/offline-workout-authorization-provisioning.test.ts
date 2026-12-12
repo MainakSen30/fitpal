@@ -195,6 +195,7 @@ type SessionSnapshotLike = {
 };
 
 let snapshot: SessionSnapshotLike;
+let retryImpl: () => Promise<boolean>;
 let secure: ReturnType<typeof makeSecureStore>;
 let draft: ReturnType<typeof makeDraftStorage>;
 let biometrics: () => boolean;
@@ -213,7 +214,7 @@ let randomUuid: () => string = nextUuid;
 // test seam. No dependency-injected provisioning API exists.
 mock.module("./offline-workout-authorization-production-deps", () => ({
   createProvisioningDependencies: () => ({
-    session: { getSnapshot: () => snapshot },
+    session: { getSnapshot: () => snapshot, retry: () => retryImpl() },
     secureStore: secure.store,
     ownerStore: secure.store,
     draftStorage: draft,
@@ -239,6 +240,7 @@ const {
 function resetHarness(): void {
   _resetOfflineWorkoutAuthorizationAdapterForTests();
   snapshot = { status: "authenticated", user: { id: USER, emailVerified: true } };
+  retryImpl = async () => true;
   secure = makeSecureStore({ [WORKOUT_DRAFT_OWNER_KEY]: ownerRaw(USER) });
   draft = makeDraftStorage({ kind: "ok", document: draftDoc() });
   biometrics = () => true;
@@ -381,6 +383,51 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
 
     expect(await pending).toEqual({ ok: false, reason: "superseded" });
     expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("denies when fresh session validation is unavailable", async () => {
+    retryImpl = async () => {
+      snapshot = { status: "error", user: null };
+      return true;
+    };
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "not-server-authenticated",
+    });
+    expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("denies when revalidation downgrades verification", async () => {
+    retryImpl = async () => {
+      snapshot = { status: "authenticated", user: { id: USER, emailVerified: false } };
+      return true;
+    };
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "email-verification-required",
+    });
+    expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("denies when revalidation switches account", async () => {
+    retryImpl = async () => {
+      snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
+      return true;
+    };
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "identity-mismatch",
+    });
+    expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("uses the freshly revalidated verified identity", async () => {
+    snapshot = { status: "authenticated", user: { id: USER, emailVerified: false } };
+    retryImpl = async () => {
+      snapshot = { status: "authenticated", user: { id: USER, emailVerified: true } };
+      return true;
+    };
+    expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
   });
 
   it("denies owner mismatch, missing owner and owner storage failure", async () => {
@@ -537,6 +584,61 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
     expect(storedRecord().expiresAt).toBe(NOW + TTL);
     expect(storedRecord().schemaVersion).toBe(3);
     expect(storedRecord().verificationAttestation).toBe("verified-email-session");
+  });
+
+  it("replaces a legacy v2 record through the normal verified provisioning workflow", async () => {
+    secure.state.values.set(
+      OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 2,
+        userId: USER,
+        workoutId: WORKOUT_ID,
+        issuedAt: NOW - 10_000,
+        expiresAt: NOW - 10_000 + TTL,
+        authorizationEpoch: 1,
+        authorizationGeneration: GEN,
+      }),
+    );
+    secure.state.values.set(
+      offlineWorkoutAuthEpochStorageKey(USER),
+      JSON.stringify({
+        schemaVersion: 1,
+        userId: USER,
+        epoch: 1,
+        authorizationGeneration: GEN,
+        state: "active",
+        updatedAt: NOW - 1,
+      }),
+    );
+
+    expect((await enableOfflineWorkoutAuthorization()).ok).toBe(true);
+    const stored = storedRecord();
+    expect(stored).toMatchObject({
+      schemaVersion: 3,
+      verificationAttestation: "verified-email-session",
+      authorizationEpoch: 2,
+    });
+    expect(stored.authorizationGeneration).not.toBe(GEN);
+
+    const epoch = parseOfflineWorkoutAuthorizationEpochRecord(
+      secure.state.values.get(offlineWorkoutAuthEpochStorageKey(USER)),
+      USER,
+    );
+    expect(epoch.ok).toBe(true);
+    if (epoch.ok) {
+      expect(epoch.record).toMatchObject({
+        state: "active",
+        epoch: 2,
+        authorizationGeneration: stored.authorizationGeneration,
+      });
+    }
+
+    expect(await unlockOfflineWorkoutAuthorization({
+      secureStore: secure.store,
+      ownerStore: secure.store,
+      draftStorage: draft,
+      now: () => NOW,
+    })).toMatchObject({ ok: true, workoutId: WORKOUT_ID });
   });
 
   it("reports typed write failures, never success, and does not poison the queue", async () => {

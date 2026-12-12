@@ -287,18 +287,18 @@ describe("parseOfflineWorkoutAuthorizationRecord", () => {
     const { verificationAttestation: _attestation, ...missing } = validRecord();
     expect(parseOfflineWorkoutAuthorizationRecord(raw(missing))).toEqual({
       ok: false,
-      reason: "invalid-record-shape",
+      reason: "verification-attestation-required",
     });
     expect(
       parseOfflineWorkoutAuthorizationRecord(
         raw({ ...validRecord(), verificationAttestation: "caller-supplied" }),
       ),
-    ).toEqual({ ok: false, reason: "invalid-record-shape" });
+    ).toEqual({ ok: false, reason: "verification-attestation-required" });
     expect(
       parseOfflineWorkoutAuthorizationRecord(
         raw({ ...validRecord(), verificationAttestation: 1 }),
       ),
-    ).toEqual({ ok: false, reason: "invalid-record-shape" });
+    ).toEqual({ ok: false, reason: "verification-attestation-required" });
   });
 
   it("does not silently upgrade a v2 record", () => {
