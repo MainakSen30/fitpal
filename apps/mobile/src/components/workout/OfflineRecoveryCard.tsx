@@ -15,6 +15,7 @@ type Status = "idle" | "saving" | "saved";
 const FAILURE_COPY: Record<OfflineWorkoutProvisioningFailure, string> = {
   "opt-in-required": "Confirm that you want to enable offline recovery.",
   "not-server-authenticated": "Sign in again to enable offline recovery.",
+  "email-verification-required": "Verify your email before enabling offline recovery.",
   superseded:
     "Your account changed while saving. Review this workout and try again.",
   "biometric-check-failed":

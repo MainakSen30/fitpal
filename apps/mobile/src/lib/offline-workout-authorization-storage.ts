@@ -199,6 +199,7 @@ function mapDenial(
       return "workout-mismatch";
     case "opt-in-required":
     case "not-server-authenticated":
+    case "email-verification-required":
     case "biometrics-unavailable":
       return "secure-store-failure";
     case "legacy-authorization-record":
@@ -802,7 +803,9 @@ async function writeProtectedAuthorizationRecord(
     verifiedRecord.expiresAt === parsed.record.expiresAt &&
     verifiedRecord.authorizationEpoch === parsed.record.authorizationEpoch &&
     verifiedRecord.authorizationGeneration ===
-      parsed.record.authorizationGeneration;
+      parsed.record.authorizationGeneration &&
+    verifiedRecord.verificationAttestation ===
+      parsed.record.verificationAttestation;
   if (!verified) return { ok: false, reason: "secure-store-failure" };
   return { ok: true };
 }
@@ -1192,13 +1195,14 @@ export async function unlockOfflineWorkoutAuthorizationFromStorage(): Promise<Of
 type ProvisioningSessionLike = {
   getSnapshot: () => {
     status: "loading" | "authenticated" | "unauthenticated" | "error";
-    user: { id: string } | null;
+    user: { id: string; emailVerified?: boolean } | null;
   };
 };
 
 export type OfflineWorkoutProvisioningFailure =
   | "opt-in-required"
   | "not-server-authenticated"
+  | "email-verification-required"
   | "superseded"
   | "biometric-check-failed"
   | "biometrics-unavailable"
@@ -1234,14 +1238,20 @@ type ProvisioningDependencies = {
   prompt?: string;
 };
 
-function currentServerUserId(session: ProvisioningSessionLike): string | null {
+type ProvisioningIdentity = { userId: string; emailVerified: boolean };
+
+function currentProvisioningIdentity(
+  session: ProvisioningSessionLike,
+): ProvisioningIdentity | null {
   try {
     const snapshot = session.getSnapshot();
     if (snapshot.status !== "authenticated" || !snapshot.user) return null;
-    return typeof snapshot.user.id === "string" &&
-      snapshot.user.id.trim().length > 0
-      ? snapshot.user.id
-      : null;
+    const userId =
+      typeof snapshot.user.id === "string" && snapshot.user.id.trim().length > 0
+        ? snapshot.user.id
+        : null;
+    if (!userId) return null;
+    return { userId, emailVerified: snapshot.user.emailVerified === true };
   } catch {
     return null;
   }
@@ -1255,6 +1265,8 @@ function mapProvisioningDenial(
       return "opt-in-required";
     case "not-server-authenticated":
       return "not-server-authenticated";
+    case "email-verification-required":
+      return "email-verification-required";
     case "biometrics-unavailable":
       return "biometrics-unavailable";
     case "missing-owner":
@@ -1308,8 +1320,11 @@ async function runProvisioningWorkflow(
   attempt: number,
   epoch: number,
 ): Promise<OfflineWorkoutProvisioningResult> {
-  const startUserId = currentServerUserId(deps.session);
-  if (!startUserId) return { ok: false, reason: "not-server-authenticated" };
+  const startIdentity = currentProvisioningIdentity(deps.session);
+  if (!startIdentity) return { ok: false, reason: "not-server-authenticated" };
+  if (startIdentity.emailVerified !== true)
+    return { ok: false, reason: "email-verification-required" };
+  const startUserId = startIdentity.userId;
 
   // Resolve the global attempt order per user: only a newer attempt for the same
   // user supersedes this one. An older attempt that reaches the workflow after a
@@ -1319,13 +1334,18 @@ async function runProvisioningWorkflow(
     latestProvisionAttemptByUser.set(startUserId, attempt);
   const invalidationAtStart =
     provisioningInvalidationByUser.get(startUserId) ?? 0;
-  const isStale = () =>
-    (latestProvisionAttemptByUser.get(startUserId) ?? 0) !== attempt ||
-    epoch !== provisionEpoch ||
-    currentServerUserId(deps.session) !== startUserId ||
-    revocationInProgressUsers.has(startUserId) ||
-    (provisioningInvalidationByUser.get(startUserId) ?? 0) !==
-      invalidationAtStart;
+  const isStale = () => {
+    const current = currentProvisioningIdentity(deps.session);
+    return (
+      (latestProvisionAttemptByUser.get(startUserId) ?? 0) !== attempt ||
+      epoch !== provisionEpoch ||
+      current?.userId !== startUserId ||
+      current.emailVerified !== true ||
+      revocationInProgressUsers.has(startUserId) ||
+      (provisioningInvalidationByUser.get(startUserId) ?? 0) !==
+        invalidationAtStart
+    );
+  };
 
   // Only a revocation blocks entry here. A same-user provisioning already in
   // flight must NOT fail-fast: this attempt queues behind it on the per-user
@@ -1392,6 +1412,7 @@ async function runProvisioningWorkflow(
     ownerUserId: owner.userId,
     draft: draftRead.document,
     biometricsAvailable: true,
+    emailVerified: startIdentity.emailVerified,
   });
   if (eligibility.status !== "eligible") {
     return { ok: false, reason: mapProvisioningDenial(eligibility.reason) };

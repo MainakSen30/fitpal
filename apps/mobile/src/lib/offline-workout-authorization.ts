@@ -1,7 +1,9 @@
 import { isWorkoutDraftOperationState } from "./workout-draft-storage";
 
-export const OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION = 2;
+export const OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION = 3;
 export const OFFLINE_WORKOUT_AUTH_LEGACY_SCHEMA_VERSION = 1;
+export const OFFLINE_WORKOUT_VERIFICATION_ATTESTATION =
+  "verified-email-session" as const;
 export const OFFLINE_WORKOUT_AUTH_STORAGE_KEY =
   "fitpal.offline-workout-auth.v1";
 export const OFFLINE_WORKOUT_AUTH_EPOCH_STORAGE_KEY_PREFIX =
@@ -30,6 +32,7 @@ export type OfflineWorkoutAuthorizationRecord = Readonly<{
   expiresAt: number;
   authorizationEpoch: number;
   authorizationGeneration: string;
+  verificationAttestation: typeof OFFLINE_WORKOUT_VERIFICATION_ATTESTATION;
 }>;
 
 export type OfflineWorkoutAuthorizationEpochState =
@@ -81,6 +84,7 @@ export type OfflineWorkoutAuthorizationDenialReason =
   | "workout-mismatch"
   | "opt-in-required"
   | "not-server-authenticated"
+  | "email-verification-required"
   | "biometrics-unavailable"
   | "revocation-state-missing"
   | "revocation-state-invalid"
@@ -125,6 +129,8 @@ export type OfflineWorkoutProvisioningInput = Readonly<{
   ownerUserId: string | null | undefined;
   draft: unknown;
   biometricsAvailable: boolean;
+  /** Must come from the authoritative validated session, never a caller UI flag. */
+  emailVerified: boolean | null | undefined;
 }>;
 
 export type OfflineWorkoutAuthorizationDecision =
@@ -164,6 +170,7 @@ const RECORD_KEYS = new Set([
   "expiresAt",
   "authorizationEpoch",
   "authorizationGeneration",
+  "verificationAttestation",
 ]);
 
 const EPOCH_RECORD_KEYS = new Set([
@@ -235,6 +242,8 @@ export function parseOfflineWorkoutAuthorizationRecord(
     return invalid("invalid-record-shape");
   if (!isUuid(value.authorizationGeneration))
     return invalid("invalid-record-shape");
+  if (value.verificationAttestation !== OFFLINE_WORKOUT_VERIFICATION_ATTESTATION)
+    return invalid("invalid-record-shape");
 
   return {
     ok: true,
@@ -246,6 +255,7 @@ export function parseOfflineWorkoutAuthorizationRecord(
       expiresAt: value.expiresAt,
       authorizationEpoch: value.authorizationEpoch,
       authorizationGeneration: value.authorizationGeneration,
+      verificationAttestation: OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
     }),
   };
 }
@@ -486,6 +496,8 @@ export function checkOfflineWorkoutProvisioningEligibility(
   if (!input.optedIn) return { status: "denied", reason: "opt-in-required" };
   if (!isNonEmptyString(input.serverUserId))
     return { status: "denied", reason: "not-server-authenticated" };
+  if (input.emailVerified !== true)
+    return { status: "denied", reason: "email-verification-required" };
   if (!input.biometricsAvailable)
     return { status: "denied", reason: "biometrics-unavailable" };
   if (!isNonEmptyString(input.ownerUserId))
@@ -557,6 +569,7 @@ export function createOfflineWorkoutAuthorizationRecord(input: {
       expiresAt,
       authorizationEpoch: input.authorizationEpoch,
       authorizationGeneration: input.authorizationGeneration,
+      verificationAttestation: OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
     }),
   };
 }
