@@ -5,6 +5,7 @@ import {
   OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION,
   OFFLINE_WORKOUT_AUTH_STORAGE_KEY,
   OFFLINE_WORKOUT_AUTH_TTL_MS,
+  OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
   checkOfflineWorkoutProvisioningEligibility,
   createOfflineWorkoutAuthorizationRecord,
   evaluateOfflineWorkoutAuthorization,
@@ -57,6 +58,7 @@ function validRecord(
     expiresAt: NOW + TTL,
     authorizationEpoch: EPOCH,
     authorizationGeneration: GEN,
+    verificationAttestation: OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
     ...overrides,
   };
 }
@@ -217,7 +219,7 @@ describe("constants", () => {
 });
 
 describe("parseOfflineWorkoutAuthorizationRecord", () => {
-  it("accepts a valid v2 record", () => {
+  it("accepts a valid v3 record", () => {
     const result = parseOfflineWorkoutAuthorizationRecord(raw(validRecord()));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.record).toEqual(validRecord());
@@ -281,10 +283,44 @@ describe("parseOfflineWorkoutAuthorizationRecord", () => {
     expect(result).toEqual({ ok: false, reason: "invalid-record-shape" });
   });
 
+  it("requires the exact v3 verification attestation", () => {
+    const { verificationAttestation: _attestation, ...missing } = validRecord();
+    expect(parseOfflineWorkoutAuthorizationRecord(raw(missing))).toEqual({
+      ok: false,
+      reason: "invalid-record-shape",
+    });
+    expect(
+      parseOfflineWorkoutAuthorizationRecord(
+        raw({ ...validRecord(), verificationAttestation: "caller-supplied" }),
+      ),
+    ).toEqual({ ok: false, reason: "invalid-record-shape" });
+    expect(
+      parseOfflineWorkoutAuthorizationRecord(
+        raw({ ...validRecord(), verificationAttestation: 1 }),
+      ),
+    ).toEqual({ ok: false, reason: "invalid-record-shape" });
+  });
+
+  it("does not silently upgrade a v2 record", () => {
+    expect(
+      parseOfflineWorkoutAuthorizationRecord(
+        raw({
+          schemaVersion: 2,
+          userId: USER,
+          workoutId: WORKOUT_ID,
+          issuedAt: NOW,
+          expiresAt: NOW + TTL,
+          authorizationEpoch: EPOCH,
+          authorizationGeneration: GEN,
+        }),
+      ),
+    ).toEqual({ ok: false, reason: "unsupported-schema" });
+  });
+
   it("rejects an unsupported schema version but distinguishes malformed versions", () => {
     expect(
       parseOfflineWorkoutAuthorizationRecord(
-        raw(validRecord({ schemaVersion: 99 as 2 })),
+        raw(validRecord({ schemaVersion: 99 as 3 })),
       ),
     ).toEqual({
       ok: false,
@@ -523,9 +559,10 @@ describe("checkOfflineWorkoutProvisioningEligibility", () => {
     ownerUserId: USER,
     draft: draft(),
     biometricsAvailable: true,
+    emailVerified: true,
   };
 
-  it("is eligible with opt-in, server identity, owner match, draft and biometrics", () => {
+  it("is eligible with opt-in, verified server identity, owner match, draft and biometrics", () => {
     expect(checkOfflineWorkoutProvisioningEligibility(base)).toEqual({
       status: "eligible",
       workoutId: WORKOUT_ID,
@@ -562,6 +599,14 @@ describe("checkOfflineWorkoutProvisioningEligibility", () => {
         ownerUserId: null,
       }),
     ).toEqual({ status: "denied", reason: "not-server-authenticated" });
+  });
+
+  it("requires an explicitly verified email", () => {
+    for (const emailVerified of [false, undefined, null, "true" as never]) {
+      expect(
+        checkOfflineWorkoutProvisioningEligibility({ ...base, emailVerified }),
+      ).toEqual({ status: "denied", reason: "email-verification-required" });
+    }
   });
 
   it("requires biometric availability", () => {
@@ -623,7 +668,7 @@ describe("checkOfflineWorkoutProvisioningEligibility", () => {
 });
 
 describe("createOfflineWorkoutAuthorizationRecord", () => {
-  it("creates a v2 record with epoch/generation and seven-day default", () => {
+  it("creates a v3 attested record with epoch/generation and seven-day default", () => {
     const result = createOfflineWorkoutAuthorizationRecord({
       userId: USER,
       workoutId: WORKOUT_ID,
@@ -641,6 +686,7 @@ describe("createOfflineWorkoutAuthorizationRecord", () => {
         expiresAt: NOW + TTL,
         authorizationEpoch: EPOCH,
         authorizationGeneration: GEN,
+        verificationAttestation: OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
       },
     });
   });
@@ -726,6 +772,7 @@ describe("provisionOfflineWorkoutAuthorization", () => {
     ownerUserId: USER,
     draft: draft(),
     biometricsAvailable: true,
+    emailVerified: true,
     now: NOW,
   };
 
@@ -746,6 +793,7 @@ describe("provisionOfflineWorkoutAuthorization", () => {
         expiresAt: NOW + TTL,
         authorizationEpoch: EPOCH,
         authorizationGeneration: GEN,
+        verificationAttestation: OFFLINE_WORKOUT_VERIFICATION_ATTESTATION,
       },
     });
   });
@@ -880,6 +928,7 @@ describe("capability issuance boundary", () => {
       "OFFLINE_WORKOUT_AUTH_SCHEMA_VERSION",
       "OFFLINE_WORKOUT_AUTH_STORAGE_KEY",
       "OFFLINE_WORKOUT_AUTH_TTL_MS",
+      "OFFLINE_WORKOUT_VERIFICATION_ATTESTATION",
       "checkOfflineWorkoutProvisioningEligibility",
       "createOfflineWorkoutAuthorizationRecord",
       "evaluateOfflineWorkoutAuthorization",
@@ -935,6 +984,7 @@ describe("security invariants", () => {
         "issuedAt",
         "schemaVersion",
         "userId",
+        "verificationAttestation",
         "workoutId",
       ].sort(),
     );

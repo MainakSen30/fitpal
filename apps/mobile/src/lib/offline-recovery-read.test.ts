@@ -19,7 +19,7 @@ function deferred<T>(): Deferred<T> {
 const capability: OfflineWorkoutAuthorizationCapability = {
   userId: USER, workoutId: WORKOUT_ID, issuedAt: NOW, expiresAt: NOW + 1000, generation: 1, readOnly: false,
 };
-const record = { schemaVersion: 2, userId: USER, workoutId: WORKOUT_ID, issuedAt: NOW, expiresAt: NOW + 1000, authorizationEpoch: 1, authorizationGeneration: '11111111-1111-4111-8111-111111111111' } as const;
+const record = { schemaVersion: 3, userId: USER, workoutId: WORKOUT_ID, issuedAt: NOW, expiresAt: NOW + 1000, authorizationEpoch: 1, authorizationGeneration: '11111111-1111-4111-8111-111111111111', verificationAttestation: 'verified-email-session' } as const;
 
 function authSuccess(readOnly = false): OfflineWorkoutAuthResult {
   return { ok: true, capability: { ...capability, readOnly }, record, workoutId: WORKOUT_ID, readOnly };

@@ -191,7 +191,7 @@ function makeDraftStorage(
 type SessionStatus = "loading" | "authenticated" | "unauthenticated" | "error";
 type SessionSnapshotLike = {
   status: SessionStatus;
-  user: { id: string } | null;
+  user: { id: string; emailVerified?: boolean } | null;
 };
 
 let snapshot: SessionSnapshotLike;
@@ -238,7 +238,7 @@ const {
 
 function resetHarness(): void {
   _resetOfflineWorkoutAuthorizationAdapterForTests();
-  snapshot = { status: "authenticated", user: { id: USER } };
+  snapshot = { status: "authenticated", user: { id: USER, emailVerified: true } };
   secure = makeSecureStore({ [WORKOUT_DRAFT_OWNER_KEY]: ownerRaw(USER) });
   draft = makeDraftStorage({ kind: "ok", document: draftDoc() });
   biometrics = () => true;
@@ -300,7 +300,8 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
     if (!protectedCall) throw new Error("missing protected write");
     const protectedRecord = JSON.parse(protectedCall.value);
     expect(protectedRecord).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
+      verificationAttestation: "verified-email-session",
       userId: USER,
       workoutId: WORKOUT_ID,
       issuedAt: NOW,
@@ -341,6 +342,45 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
       });
       expect(secure.state.setCalls).toHaveLength(0);
     }
+  });
+
+  it("denies sessions without an explicitly verified email", async () => {
+    for (const emailVerified of [false, undefined, null, "true"]) {
+      resetHarness();
+      snapshot = {
+        status: "authenticated",
+        user: { id: USER, emailVerified: emailVerified as never },
+      };
+      expect(await enableOfflineWorkoutAuthorization()).toEqual({
+        ok: false,
+        reason: "email-verification-required",
+      });
+      expect(secure.state.setCalls).toHaveLength(0);
+    }
+  });
+
+  it("denies an invalid user identifier even when verification is true", async () => {
+    snapshot = { status: "authenticated", user: { id: "  ", emailVerified: true } };
+    expect(await enableOfflineWorkoutAuthorization()).toEqual({
+      ok: false,
+      reason: "not-server-authenticated",
+    });
+    expect(secure.state.setCalls).toHaveLength(0);
+  });
+
+  it("denies when verification becomes unavailable during the owner read", async () => {
+    const entered = deferred();
+    const gate = deferred();
+    secure.state.getEntered = entered;
+    secure.state.getGate = gate;
+
+    const pending = enableOfflineWorkoutAuthorization();
+    await entered.promise;
+    snapshot = { status: "authenticated", user: { id: USER, emailVerified: false } };
+    gate.resolve();
+
+    expect(await pending).toEqual({ ok: false, reason: "superseded" });
+    expect(secure.state.setCalls).toHaveLength(0);
   });
 
   it("denies owner mismatch, missing owner and owner storage failure", async () => {
@@ -495,7 +535,8 @@ describe("enableOfflineWorkoutAuthorization boundary", () => {
     expect(protectedCalls).toHaveLength(1);
     expect(storedRecord().issuedAt).toBe(NOW);
     expect(storedRecord().expiresAt).toBe(NOW + TTL);
-    expect(storedRecord().schemaVersion).toBe(2);
+    expect(storedRecord().schemaVersion).toBe(3);
+    expect(storedRecord().verificationAttestation).toBe("verified-email-session");
   });
 
   it("reports typed write failures, never success, and does not poison the queue", async () => {
@@ -605,7 +646,7 @@ describe("provisioning identity races", () => {
 
     const pending = enableOfflineWorkoutAuthorization();
     await entered.promise;
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     gate.resolve();
 
     expect(await pending).toEqual({ ok: false, reason: "superseded" });
@@ -622,7 +663,7 @@ describe("provisioning identity races", () => {
 
     const pending = enableOfflineWorkoutAuthorization();
     await entered.promise;
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     gate.resolve();
 
     expect(await pending).toEqual({ ok: false, reason: "superseded" });
@@ -649,7 +690,7 @@ describe("provisioning identity races", () => {
 
     const pending = enableOfflineWorkoutAuthorization();
     await entered.promise;
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     gate.resolve();
 
     expect(await pending).toEqual({ ok: false, reason: "superseded" });
@@ -1253,7 +1294,7 @@ describe("ambiguous activation recovery (2B.4.7.4 F1)", () => {
 
 describe("per-user provisioning supersession (2B.4.7.4 F2)", () => {
   it("another user's revocation does not supersede B's activated provisioning or B's unlock", async () => {
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
     const entered = deferred();
     const gate = deferred();
@@ -1410,7 +1451,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
     await entered.promise;
 
     // B signs in and provisions for real while A's protected section is paused.
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
     draft = makeDraftStorage({
       kind: "ok",
@@ -1444,7 +1485,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
   });
 
   it("A logout after B is already provisioned leaves B's durable auth and a fresh B unlock intact", async () => {
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
     draft = makeDraftStorage({
       kind: "ok",
@@ -1488,7 +1529,7 @@ describe("cross-user adapter-level races (2B.4.7.4 F6)", () => {
   });
 
   it("A logout completing while B holds the protected section leaves B's activation intact", async () => {
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
     draft = makeDraftStorage({
       kind: "ok",
@@ -1581,7 +1622,7 @@ describe("unlock final-gate FIFO observation (2B.4.7.4 F7)", () => {
     await draftEntered.promise;
 
     // B holds the protected section while writing its record.
-    snapshot = { status: "authenticated", user: { id: OTHER_USER } };
+    snapshot = { status: "authenticated", user: { id: OTHER_USER, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(OTHER_USER));
     draft = makeDraftStorage({
       kind: "ok",
@@ -1606,7 +1647,7 @@ describe("unlock final-gate FIFO observation (2B.4.7.4 F7)", () => {
 
     // C queues behind B's in-flight protected mutation (not yet executing).
     const thirdUser = "user-3";
-    snapshot = { status: "authenticated", user: { id: thirdUser } };
+    snapshot = { status: "authenticated", user: { id: thirdUser, emailVerified: true } };
     secure.state.values.set(WORKOUT_DRAFT_OWNER_KEY, ownerRaw(thirdUser));
     draft = makeDraftStorage({
       kind: "ok",
