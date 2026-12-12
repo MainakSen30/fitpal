@@ -1,7 +1,12 @@
 /// <reference types="bun-types" />
 import { beforeAll, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { createLogoutService } from './logout';
-import type { SessionStorage, SessionUser, SessionValidation } from './session';
+import type {
+  SessionSnapshot,
+  SessionStorage,
+  SessionUser,
+  SessionValidation,
+} from './session';
 
 const secureStore = {
   getItemAsync: mock(async (_key: string) => null as string | null),
@@ -60,6 +65,90 @@ describe('/auth/me response classification', () => {
     expect(sessionModule.classifyMeResponse({ user: null })).toEqual({ kind: 'no-session' });
     expect(sessionModule.classifyMeResponse({ user: { id: '' } })).toEqual({ kind: 'server' });
     expect(sessionModule.classifyMeResponse(null)).toEqual({ kind: 'server' });
+  });
+});
+
+describe('session access classification', () => {
+  const state = (overrides: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
+    status: 'authenticated',
+    user: null,
+    ...overrides,
+  });
+  const user = (value: Record<string, unknown>): SessionUser =>
+    value as unknown as SessionUser;
+
+  it('classifies only a valid user with literal true as verified', () => {
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: user({ id: 'user-1', emailVerified: true }) }),
+      ),
+    ).toBe('verified');
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: user({ id: '', emailVerified: true }) }),
+      ),
+    ).toBe('unresolved');
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: user({ emailVerified: true }) }),
+      ),
+    ).toBe('unresolved');
+  });
+
+  it('classifies a known unverified user as restricted', () => {
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: user({ id: 'user-1', emailVerified: false }) }),
+      ),
+    ).toBe('restricted');
+  });
+
+  it('classifies missing and malformed verification as unresolved', () => {
+    for (const emailVerified of [undefined, null, 'true', 1]) {
+      expect(
+        sessionModule.classifySessionAccess(
+          state({ user: user({ id: 'user-1', emailVerified }) }),
+        ),
+      ).toBe('unresolved');
+    }
+    expect(sessionModule.classifySessionAccess(state({ user: null }))).toBe('unresolved');
+  });
+
+  it('classifies non-authenticated transport states explicitly', () => {
+    expect(sessionModule.classifySessionAccess({ status: 'loading', user: null })).toBe('loading');
+    expect(
+      sessionModule.classifySessionAccess({ status: 'unauthenticated', user: null }),
+    ).toBe('unauthenticated');
+    expect(
+      sessionModule.classifySessionAccess({
+        status: 'error',
+        user: null,
+        errorReason: 'server',
+      }),
+    ).toBe('error');
+  });
+
+  it('never treats token-only or failed bootstrap sessions as verified', () => {
+    expect(sessionModule.classifySessionAccess(state({ user: null }))).toBe('unresolved');
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: null, errorReason: 'network' }),
+      ),
+    ).toBe('unresolved');
+    expect(
+      sessionModule.classifySessionAccess(
+        state({ user: null, errorReason: 'server' }),
+      ),
+    ).toBe('unresolved');
+  });
+
+  it('follows the active account after a session switch', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('token-a', user({ id: 'user-a', emailVerified: true }));
+    expect(sessionModule.classifySessionAccess(controller.getSnapshot())).toBe('verified');
+
+    controller.establish('token-b', user({ id: 'user-b', emailVerified: false }));
+    expect(sessionModule.classifySessionAccess(controller.getSnapshot())).toBe('restricted');
   });
 });
 
