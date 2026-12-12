@@ -29,7 +29,7 @@ const UNLOCK_ERROR_COPY: Record<OfflineRecoveryDenial, string> = {
     "We couldn't unlock the saved workout on this device.",
   "malformed-record": "The saved unlock could not be read safely.",
   "legacy-authorization-record":
-    "This saved unlock needs to be set up again after signing in.",
+    "Sign in online to re-enable offline workout recovery.",
   "revocation-state-missing":
     "This saved unlock is no longer available. Sign in to save it again.",
   "revocation-state-invalid": "The saved unlock could not be verified safely.",

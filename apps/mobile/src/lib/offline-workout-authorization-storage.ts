@@ -170,7 +170,6 @@ function mapDenial(
     case "missing-record":
       return "missing-record";
     case "corrupted-record":
-    case "unsupported-schema":
     case "invalid-record-shape":
     case "invalid-timestamp":
     case "invalid-identifier":
@@ -202,6 +201,8 @@ function mapDenial(
     case "email-verification-required":
     case "biometrics-unavailable":
       return "secure-store-failure";
+    case "unsupported-schema":
+    case "verification-attestation-required":
     case "legacy-authorization-record":
       return "legacy-authorization-record";
     case "revocation-state-missing":
@@ -1197,6 +1198,8 @@ type ProvisioningSessionLike = {
     status: "loading" | "authenticated" | "unauthenticated" | "error";
     user: { id: string; emailVerified?: boolean } | null;
   };
+  /** Existing session-controller validation path; never a raw network call here. */
+  retry: () => Promise<boolean>;
 };
 
 export type OfflineWorkoutProvisioningFailure =
@@ -1292,6 +1295,7 @@ function mapProvisioningDenial(
     case "missing-record":
     case "corrupted-record":
     case "unsupported-schema":
+    case "verification-attestation-required":
     case "invalid-record-shape":
     case "expired":
     case "clock-rollback":
@@ -1320,6 +1324,14 @@ async function runProvisioningWorkflow(
   attempt: number,
   epoch: number,
 ): Promise<OfflineWorkoutProvisioningResult> {
+  // Revalidate through the existing session controller before trusting identity.
+  // This closes the window where a long-lived snapshot outlives a server-side
+  // logout, password reset or account change.
+  try {
+    await deps.session.retry();
+  } catch {
+    return { ok: false, reason: "not-server-authenticated" };
+  }
   const startIdentity = currentProvisioningIdentity(deps.session);
   if (!startIdentity) return { ok: false, reason: "not-server-authenticated" };
   if (startIdentity.emailVerified !== true)

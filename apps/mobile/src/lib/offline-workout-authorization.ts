@@ -67,6 +67,7 @@ export type OfflineWorkoutAuthorizationDenialReason =
   | "corrupted-record"
   | "unsupported-schema"
   | "legacy-authorization-record"
+  | "verification-attestation-required"
   | "invalid-record-shape"
   | "invalid-timestamp"
   | "expired"
@@ -243,7 +244,7 @@ export function parseOfflineWorkoutAuthorizationRecord(
   if (!isUuid(value.authorizationGeneration))
     return invalid("invalid-record-shape");
   if (value.verificationAttestation !== OFFLINE_WORKOUT_VERIFICATION_ATTESTATION)
-    return invalid("invalid-record-shape");
+    return invalid("verification-attestation-required");
 
   return {
     ok: true,
