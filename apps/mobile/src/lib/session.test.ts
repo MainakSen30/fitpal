@@ -1267,8 +1267,8 @@ describe('identity bootstrap retry behavior', () => {
   });
 });
 
-describe('SessionGate view resolution and RestTimer hydration safety', () => {
-  it('keeps authenticated navigation accessible across pending bootstrap, transient errors, retry, and resolution while keeping RestTimer unhydrated until user id resolves', async () => {
+describe('SessionGate view resolution (legacy helper) and RestTimer hydration safety', () => {
+  it('resolveSessionGateView keeps legacy mapping but RestTimer stays unhydrated until a resolved user id exists', async () => {
     const gate1 = deferred<SessionValidation>();
     const gate2 = deferred<SessionValidation>();
     const gate3 = deferred<SessionValidation>();
@@ -1287,11 +1287,10 @@ describe('SessionGate view resolution and RestTimer hydration safety', () => {
       return s.status === 'authenticated' && s.user?.id ? s.user.id : null;
     };
 
-    // Startup loading blocks app content.
     expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({ kind: 'loading' });
     expect(restTimerAuthUserId()).toBeNull();
 
-    // Token-only establishment keeps app navigation accessible while bootstrap is pending.
+    // Token-only establishment: legacy helper still reports app, but boundary (below) blocks product nav.
     controller.establish('t1');
     expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
       kind: 'app',
@@ -1299,7 +1298,6 @@ describe('SessionGate view resolution and RestTimer hydration safety', () => {
     });
     expect(restTimerAuthUserId()).toBeNull();
 
-    // Network failure surfaces non-blocking retry without logging out or blocking navigation.
     await Promise.resolve();
     gate1.resolve({ kind: 'network' });
     await Promise.resolve();
@@ -1310,7 +1308,6 @@ describe('SessionGate view resolution and RestTimer hydration safety', () => {
     });
     expect(restTimerAuthUserId()).toBeNull();
 
-    // Explicit retry clears banner while pending and keeps navigation accessible; server failure surfaces retry.
     const retry1 = controller.retry();
     expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
       kind: 'app',
@@ -1324,16 +1321,14 @@ describe('SessionGate view resolution and RestTimer hydration safety', () => {
     });
     expect(restTimerAuthUserId()).toBeNull();
 
-    // Final retry resolves user identity; RestTimer hydration now receives authoritative user ID.
     const retry2 = controller.retry();
-    gate3.resolve({ kind: 'authenticated', user: USER });
+    gate3.resolve({ kind: 'authenticated', user: { ...USER, emailVerified: true } });
     await retry2;
     expect(sessionModule.resolveSessionGateView(controller.getSnapshot())).toEqual({
       kind: 'app',
       identityRetryReason: null,
     });
     expect(restTimerAuthUserId()).toBe(USER.id);
-    // No extra bootstrap requests triggered automatically after error or resolution.
     expect(deps.validate).toHaveBeenCalledTimes(3);
   });
 
@@ -1347,5 +1342,174 @@ describe('SessionGate view resolution and RestTimer hydration safety', () => {
     expect(
       sessionModule.resolveSessionGateView({ status: 'unauthenticated', user: null }),
     ).toEqual({ kind: 'app', identityRetryReason: null });
+  });
+});
+
+describe('central session gate boundary (Phase 4.1B)', () => {
+  const state = (overrides: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
+    status: 'authenticated',
+    user: null,
+    ...overrides,
+  });
+  const user = (value: Record<string, unknown>): SessionUser => value as unknown as SessionUser;
+  const verified = user({ id: 'user-1', email: 'ada@example.com', emailVerified: true });
+  const restricted = user({ id: 'user-1', email: 'ada@example.com', emailVerified: false });
+
+  it('verified session mounts the authenticated navigation tree', () => {
+    expect(sessionModule.resolveSessionGateBoundary(state({ user: verified }))).toEqual({
+      kind: 'verified',
+    });
+  });
+
+  it('restricted session does not mount the authenticated navigation tree', () => {
+    expect(sessionModule.resolveSessionGateBoundary(state({ user: restricted }))).toEqual({
+      kind: 'restricted',
+      email: 'ada@example.com',
+    });
+  });
+
+  it('unresolved session does not mount the authenticated navigation tree', () => {
+    expect(sessionModule.resolveSessionGateBoundary(state({ user: null }))).toEqual({
+      kind: 'unresolved',
+      reason: 'unknown',
+    });
+    expect(
+      sessionModule.resolveSessionGateBoundary(state({ user: user({ id: 'u1', emailVerified: 'true' }) })),
+    ).toEqual({ kind: 'unresolved', reason: 'unknown' });
+  });
+
+  it('token-only authenticated session cannot mount product navigation', async () => {
+    const gate = deferred<SessionValidation>();
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => gate.promise);
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('token-only');
+    // pending bootstrap: authenticated but no resolved user
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({
+      kind: 'unresolved',
+      reason: 'unknown',
+    });
+    gate.resolve({ kind: 'authenticated', user: verified });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({ kind: 'verified' });
+  });
+
+  it('missing or malformed verification status cannot mount product navigation', () => {
+    for (const emailVerified of [undefined, null, 'true', 1, 0, 'false']) {
+      expect(
+        sessionModule.resolveSessionGateBoundary(state({ user: user({ id: 'u1', emailVerified }) })),
+      ).toEqual({ kind: 'unresolved', reason: 'unknown' });
+    }
+  });
+
+  it('verified-to-restricted transition removes the authenticated navigation tree', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('t1', verified);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('verified');
+    controller.establish('t2', restricted);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({
+      kind: 'restricted',
+      email: 'ada@example.com',
+    });
+  });
+
+  it('verified-to-unresolved transition removes the authenticated navigation tree', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('t1', verified);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('verified');
+    // token-only replacement leaves identity unresolved
+    controller.establish('t2');
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({
+      kind: 'unresolved',
+      reason: 'unknown',
+    });
+  });
+
+  it('account switching applies the new account classification', () => {
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('a', verified);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('verified');
+    controller.establish('b', restricted);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('restricted');
+    controller.establish('c', user({ id: 'u3', emailVerified: true }));
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('verified');
+  });
+
+  it('deep-linked product routes remain blocked while restricted or unresolved (no product tree mounted)', () => {
+    // SessionGate renders children (the Stack containing product routes) only for verified/unauthenticated.
+    // A restricted/unresolved snapshot therefore cannot mount product screens regardless of the requested route.
+    expect(sessionModule.resolveSessionGateBoundary(state({ user: restricted })).kind).toBe('restricted');
+    expect(sessionModule.resolveSessionGateBoundary(state({ user: null })).kind).toBe('unresolved');
+    expect(sessionModule.resolveSessionGateBoundary(state({ status: 'loading', user: null })).kind).toBe('loading');
+  });
+
+  it('retry from the unresolved shell uses the existing session retry/bootstrap mechanism', async () => {
+    let calls = 0;
+    const deps = makeDeps();
+    deps.validate.mockImplementation(async () => {
+      calls += 1;
+      return calls === 1
+        ? { kind: 'network' }
+        : { kind: 'authenticated', user: verified };
+    });
+    const controller = sessionModule.createSessionController(deps);
+    controller.establish('t1');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({
+      kind: 'unresolved',
+      reason: 'network',
+    });
+    await controller.retry();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(deps.validate).toHaveBeenCalledTimes(2);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({ kind: 'verified' });
+  });
+
+  it('existing loading and unauthenticated flows remain correct', () => {
+    expect(sessionModule.resolveSessionGateBoundary({ status: 'loading', user: null })).toEqual({ kind: 'loading' });
+    expect(sessionModule.resolveSessionGateBoundary({ status: 'unauthenticated', user: null })).toEqual({
+      kind: 'unauthenticated',
+    });
+  });
+
+  it('genuine offline recovery remains available only for network bootstrap failures', () => {
+    // canEnterOfflineRecovery is the existing gate used by SessionGate; boundary classifies as error.
+    const { canEnterOfflineRecovery } = require('./offline-recovery-session') as typeof import('./offline-recovery-session');
+    const networkError: SessionSnapshot = { status: 'error', user: null, errorReason: 'network' };
+    expect(sessionModule.resolveSessionGateBoundary(networkError)).toEqual({ kind: 'error', reason: 'network' });
+    expect(canEnterOfflineRecovery(networkError)).toBe(true);
+
+    // server/storage-read/cleanup errors do not offer offline recovery.
+    for (const errorReason of ['server', 'storage-read', 'cleanup'] as const) {
+      const snap: SessionSnapshot = { status: 'error', user: null, errorReason };
+      expect(sessionModule.resolveSessionGateBoundary(snap)).toEqual({ kind: 'error', reason: errorReason });
+      expect(canEnterOfflineRecovery(snap)).toBe(false);
+    }
+  });
+
+  it('known restricted or unresolved sessions cannot enter offline workout recovery', () => {
+    const { canEnterOfflineRecovery } = require('./offline-recovery-session') as typeof import('./offline-recovery-session');
+    // Restricted: authenticated snapshot, not an error -> offline recovery denied.
+    expect(canEnterOfflineRecovery({ status: 'authenticated', user: restricted } as SessionSnapshot)).toBe(false);
+    // Unresolved token-only: authenticated snapshot with errorReason but status is not error.
+    expect(
+      canEnterOfflineRecovery({ status: 'authenticated', user: null, errorReason: 'network' } as SessionSnapshot),
+    ).toBe(false);
+    expect(canEnterOfflineRecovery({ status: 'loading', user: null } as SessionSnapshot)).toBe(false);
+  });
+
+  it('sign-out from restricted shell uses the existing logout/session contract', async () => {
+    // Boundary exposes restricted; the shell uses the existing logout service (profileLogoutService.revoke)
+    // and then applies the same session transition as profile screens: localCleanupFailed() or logoutCompleted().
+    const controller = sessionModule.createSessionController(makeDeps());
+    controller.establish('t1', restricted);
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot()).kind).toBe('restricted');
+
+    // Simulate successful revoke -> session cleared (same effect the shell applies).
+    controller.logoutCompleted();
+    expect(controller.getSnapshot().status).toBe('unauthenticated');
+    expect(sessionModule.resolveSessionGateBoundary(controller.getSnapshot())).toEqual({ kind: 'unauthenticated' });
   });
 });
