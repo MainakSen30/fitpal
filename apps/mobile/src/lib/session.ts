@@ -495,6 +495,42 @@ export function resolveSessionGateView(state: SessionSnapshot): SessionGateView 
   return { kind: 'app', identityRetryReason: null };
 }
 
+export type SessionGateBoundary =
+  | { kind: 'loading' }
+  | { kind: 'error'; reason: SessionErrorReason }
+  | { kind: 'restricted'; email: string | null }
+  | { kind: 'unresolved'; reason: 'network' | 'server' | 'unknown' }
+  | { kind: 'verified' }
+  | { kind: 'unauthenticated' };
+
+/**
+ * Central navigation boundary. Only `verified` mounts product navigation.
+ * `error` is a transport/bootstrap failure (caller may apply the existing
+ * offline-recovery carveout for genuine network errors). Restricted/unresolved
+ * never mount product navigation.
+ */
+export function resolveSessionGateBoundary(state: SessionSnapshot): SessionGateBoundary {
+  const access = classifySessionAccess(state);
+  if (access === 'loading') return { kind: 'loading' };
+  if (access === 'unauthenticated') return { kind: 'unauthenticated' };
+  if (access === 'error') return { kind: 'error', reason: state.errorReason ?? 'server' };
+  if (access === 'restricted') {
+    const email =
+      state.user && typeof state.user.email === 'string' && state.user.email.trim().length > 0
+        ? state.user.email.trim()
+        : null;
+    return { kind: 'restricted', email };
+  }
+  if (access === 'unresolved') {
+    const reason =
+      state.errorReason === 'network' || state.errorReason === 'server'
+        ? state.errorReason
+        : 'unknown';
+    return { kind: 'unresolved', reason };
+  }
+  return { kind: 'verified' };
+}
+
 export function useSessionSnapshot(): SessionSnapshot {
   return useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
 }
