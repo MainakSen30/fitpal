@@ -2,7 +2,7 @@ import React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
 import { RotateCcw } from "lucide-react-native";
-import { StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AppBackground } from "./ui/AppBackground";
 import { BrandLogo } from "./ui/BrandLogo";
@@ -10,8 +10,9 @@ import { GlassCard } from "./ui/GlassCard";
 import { GradientText } from "./ui/GradientText";
 import { PrimaryButton } from "./ui/PrimaryButton";
 import { canEnterOfflineRecovery } from "../lib/offline-recovery-session";
+import { profileLogoutService } from "../lib/profileLogout";
 import {
-  resolveSessionGateView,
+  resolveSessionGateBoundary,
   session,
   useSessionSnapshot,
   type SessionErrorReason,
@@ -45,10 +46,83 @@ const ERROR_COPY: Record<
   },
 };
 
+const UNRESOLVED_COPY = {
+  network: {
+    title: "Connection lost",
+    message:
+      "We could not confirm your account's access right now. Your sign-in is unchanged. Try again.",
+  },
+  server: {
+    title: "Access check unavailable",
+    message:
+      "We could not confirm your account's access right now. Your sign-in is unchanged. Try again.",
+  },
+  unknown: {
+    title: "Confirming account access",
+    message:
+      "We could not confirm your account's access status yet. Try again, or sign out.",
+  },
+} as const;
+
+function GateLoading() {
+  return (
+    <View style={styles.splash} testID="session-gate-loading">
+      <AppBackground />
+      <View style={styles.splashInner}>
+        <BrandLogo size={48} />
+      </View>
+    </View>
+  );
+}
+
+function GateErrorCard({
+  title,
+  message,
+  onRetry,
+  primaryTitle = "Try Again",
+  testID,
+  secondaryTitle,
+  onSecondary,
+}: {
+  title: string;
+  message: string;
+  onRetry: () => void | Promise<void>;
+  primaryTitle?: string;
+  testID: string;
+  secondaryTitle?: string;
+  onSecondary?: () => void | Promise<void>;
+}) {
+  return (
+    <SafeAreaView style={styles.safe} testID={testID}>
+      <AppBackground />
+      <View style={styles.errorContent}>
+        <GlassCard accent style={styles.errorCard}>
+          <GradientText style={styles.title}>{title}</GradientText>
+          <Text style={styles.message}>{message}</Text>
+          <PrimaryButton
+            title={primaryTitle}
+            icon={<RotateCcw size={16} color="#ffffff" strokeWidth={2} />}
+            onPress={() => void onRetry()}
+            style={styles.retry}
+          />
+          {secondaryTitle && onSecondary ? (
+            <PrimaryButton
+              title={secondaryTitle}
+              onPress={() => void onSecondary()}
+              style={styles.secondaryAction}
+            />
+          ) : null}
+        </GlassCard>
+      </View>
+    </SafeAreaView>
+  );
+}
+
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const state = useSessionSnapshot();
   const queryClient = useQueryClient();
   const router = useRouter();
+  const [signingOut, setSigningOut] = React.useState(false);
 
   React.useEffect(() => {
     void session.restore();
@@ -61,46 +135,93 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
 
   // A cleanup retry can finish a sign-out started from a protected screen, so
   // leave that screen instead of showing it without an authenticated session.
+  // Only navigate when the product/auth Stack is mounted (unauthenticated renders children).
   const retry = async () => {
     const recovered = await session.retry();
-    if (recovered && session.getSnapshot().status === "unauthenticated") {
-      router.replace("/(auth)/login");
+    const next = session.getSnapshot();
+    if (recovered && next.status === "unauthenticated") {
+      // Gate will render the Stack on the next tick; index redirects to login.
+      // Best-effort for the case where Stack is already mounted.
+      try {
+        router.replace("/(auth)/login");
+      } catch {
+        /* gate re-render mounts auth stack; index handles redirect */
+      }
     }
   };
 
-  const view = resolveSessionGateView(state);
+  // Central access decision: only a verified, server-resolved session mounts product navigation.
+  const boundary = resolveSessionGateBoundary(state);
 
-  if (view.kind === "loading") {
-    return (
-      <View style={styles.splash}>
-        <AppBackground />
-        <View style={styles.splashInner}>
-          <BrandLogo size={48} />
-        </View>
-      </View>
-    );
+  const signOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      const result = await profileLogoutService.revoke();
+      if (result === "cleanup-failed") {
+        Alert.alert(
+          "Could not sign out",
+          "We could not clear protected local session data on this device, so your session was kept. Please try again.",
+        );
+        return;
+      }
+      if (result === "local-cleanup-failed") {
+        session.localCleanupFailed();
+        return;
+      }
+      if (result === "failed") {
+        Alert.alert(
+          "Unable to sign out",
+          "Check your connection and try again.",
+        );
+        return;
+      }
+      session.logoutCompleted();
+      queryClient.clear();
+      // If the auth Stack is already mounted this navigates immediately; otherwise index redirects on mount.
+      try { router.replace("/(auth)/login"); } catch { /* Stack mounts via unauthenticated gate */ }
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  if (boundary.kind === "loading") {
+    return <GateLoading />;
   }
 
-  if (view.kind === "blocking-error") {
-    // A genuine network failure is the only session state that may offer the
-    // restricted offline route; it renders in place of the tab navigator so no
-    // authenticated screen is ever mounted behind it. Any other error keeps the
-    // ordinary blocking card and cannot reach saved-workout access.
+  // Error states are transport/bootstrap failures. Preserve the existing network
+  // offline-recovery carveout; never mount product navigation.
+  if (boundary.kind === "error") {
     if (canEnterOfflineRecovery(state)) {
       return <OfflineWorkoutScreen onRetry={retry} />;
     }
-    const copy = ERROR_COPY[view.reason];
+    const copy = ERROR_COPY[boundary.reason];
     return (
-      <SafeAreaView style={styles.safe}>
+      <GateErrorCard
+        testID="session-gate-error"
+        title={copy.title}
+        message={copy.message}
+        onRetry={retry}
+      />
+    );
+  }
+
+  // Known unverified identity: no product navigation, no offline recovery, no resend/verify flow (Phase 4.1C).
+  if (boundary.kind === "restricted") {
+    return (
+      <SafeAreaView style={styles.safe} testID="session-gate-restricted">
         <AppBackground />
         <View style={styles.errorContent}>
           <GlassCard accent style={styles.errorCard}>
-            <GradientText style={styles.title}>{copy.title}</GradientText>
-            <Text style={styles.message}>{copy.message}</Text>
+            <GradientText style={styles.title}>Verify your email</GradientText>
+            <Text style={styles.message}>
+              {boundary.email
+                ? `Verify ${boundary.email} before using FitPal. This keeps your account secure.`
+                : "Verify your email address before using FitPal. This keeps your account secure."}
+            </Text>
             <PrimaryButton
-              title="Try Again"
-              icon={<RotateCcw size={16} color="#ffffff" strokeWidth={2} />}
-              onPress={() => void retry()}
+              title={signingOut ? "Signing out..." : "Sign out"}
+              onPress={() => void signOut()}
               style={styles.retry}
             />
           </GlassCard>
@@ -109,35 +230,32 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const retryCopy = view.identityRetryReason
-    ? ERROR_COPY[view.identityRetryReason]
-    : null;
+  // Authenticated but not provably verified (token-only bootstrap, missing/malformed
+  // emailVerified, or transient identity resolution failure). Never mount product navigation.
+  if (boundary.kind === "unresolved") {
+    const copy = UNRESOLVED_COPY[boundary.reason];
+    return (
+      <GateErrorCard
+        testID="session-gate-unresolved"
+        title={copy.title}
+        message={copy.message}
+        onRetry={retry}
+        secondaryTitle={signingOut ? "Signing out..." : "Sign out"}
+        onSecondary={signOut}
+      />
+    );
+  }
 
-  return (
-    <View style={styles.root}>
-      {retryCopy ? (
-        <SafeAreaView edges={["top"]} style={styles.bannerSafe}>
-          <GlassCard accent style={styles.bannerCard}>
-            <Text style={styles.bannerTitle}>{retryCopy.title}</Text>
-            <Text style={styles.bannerMessage}>{retryCopy.message}</Text>
-            <PrimaryButton
-              title="Try Again"
-              icon={<RotateCcw size={14} color="#ffffff" strokeWidth={2} />}
-              onPress={() => void retry()}
-              style={styles.bannerRetry}
-            />
-          </GlassCard>
-        </SafeAreaView>
-      ) : null}
-      <View style={styles.content}>{children}</View>
-    </View>
-  );
+  // Only verified sessions mount the product navigation tree.
+  if (boundary.kind === "verified") {
+    return <View style={styles.content} testID="session-gate-product">{children}</View>;
+  }
+
+  // Unauthenticated: render the navigation tree so auth routes are reachable.
+  return <View style={styles.content} testID="session-gate-unauthenticated">{children}</View>;
 }
 
 const styles = StyleSheet.create({
-  root: {
-    flex: 1,
-  },
   content: {
     flex: 1,
   },
@@ -177,27 +295,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.md,
     borderRadius: radii.xl,
   },
-  bannerSafe: {
-    backgroundColor: colors.bg,
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.xs,
-    paddingBottom: spacing.xs,
-  },
-  bannerCard: {
-    padding: spacing.md,
-    gap: spacing.xs,
-  },
-  bannerTitle: {
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  bannerMessage: {
-    color: colors.textMuted,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  bannerRetry: {
+  secondaryAction: {
     marginTop: spacing.xs,
     borderRadius: radii.xl,
   },
