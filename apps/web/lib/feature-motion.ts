@@ -16,11 +16,15 @@ export function featureHeroSequence(scope: HTMLElement, { visual = "right" }: He
   const timeline = gsap.timeline({ defaults: { ease: "power3.out" } });
 
   const heading = q("[data-hero-heading]");
+  const mark = q("[data-hero-heading] span");
   const copy = q("[data-hero-copy]");
   const visualTargets = q("[data-hero-visual]");
   const accent = q("[data-hero-accent]");
 
   if (heading.length) timeline.from(heading, { y: 32, autoAlpha: 0, duration: 0.75 });
+  if (mark.length) {
+    timeline.from(mark, { backgroundColor: "rgba(0, 0, 0, 0)", duration: 0.6, ease: "power2.out" }, "-=0.4");
+  }
   if (copy.length) timeline.from(copy, { y: 16, autoAlpha: 0, duration: 0.6 }, "-=0.45");
   if (visualTargets.length) {
     timeline.from(
@@ -50,7 +54,7 @@ type RevealStep = {
  * Declarative scroll reveal for a section: one timeline and one ScrollTrigger,
  * with each step targeting elements inside the section scope.
  */
-export function revealTimeline(scope: HTMLElement, steps: RevealStep[], start = "top 80%") {
+export function revealTimeline(scope: HTMLElement, steps: RevealStep[], start = "top 90%") {
   const timeline = gsap.timeline({
     defaults: { ease: "power3.out", duration: 0.6 },
     scrollTrigger: { trigger: scope, start, once: true },
