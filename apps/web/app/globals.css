@@ -431,6 +431,42 @@
   .tabular-data {
     font-variant-numeric: tabular-nums;
   }
+
+  /* Pixel flip card. GSAP animates --flip (0 = pixel face, 1 = value). */
+  .flip-card {
+    --flip: 1;
+    --pixel: 6px;
+    display: inline-grid;
+    vertical-align: baseline;
+    perspective: 600px;
+  }
+
+  .flip-card--sm {
+    --pixel: 4px;
+  }
+
+  .flip-face {
+    grid-area: 1 / 1;
+    backface-visibility: hidden;
+    transform-origin: bottom center;
+  }
+
+  .flip-front {
+    background-color: var(--text-primary);
+    background-image: conic-gradient(
+      from 90deg,
+      var(--accent-primary) 25%,
+      var(--text-primary) 0 50%,
+      var(--accent-primary) 0 75%,
+      var(--text-primary) 0
+    );
+    background-size: var(--pixel) var(--pixel);
+    transform: rotateX(calc(var(--flip) * -90deg));
+  }
+
+  .flip-back {
+    transform: rotateX(calc((1 - var(--flip)) * 90deg));
+  }
 }
 
 @media (hover: hover) and (pointer: fine) {
