@@ -1,10 +1,11 @@
 "use client";
 
 import { motion } from "framer-motion";
+import type { ReactNode } from "react";
 import { useEditorialMotion } from "@/lib/motion-system";
 
 type FeatureIntroProps = {
-  title: string;
+  title: ReactNode;
   body: string;
   layout?: "stacked" | "split" | "centered";
 };
