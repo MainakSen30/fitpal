@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, Plus_Jakarta_Sans } from "next/font/google";
+import { IBM_Plex_Sans, JetBrains_Mono, Space_Grotesk } from "next/font/google";
 import { MotionProvider } from "@/components/motion-provider";
 import { Navbar } from "@/components/navbar";
 import { SiteFooter } from "@/components/site-footer";
@@ -7,17 +7,32 @@ import { SmoothScrollProvider } from "@/components/smooth-scroll-provider";
 import "lenis/dist/lenis.css";
 import "./globals.css";
 
-const inter = Inter({
+const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
-  variable: "--font-inter",
+  weight: ["500", "700"],
+  variable: "--font-space-grotesk",
   display: "swap",
 });
 
-const jakarta = Plus_Jakarta_Sans({
+const ibmPlexSans = IBM_Plex_Sans({
   subsets: ["latin"],
-  variable: "--font-jakarta",
+  weight: ["400", "500", "600"],
+  variable: "--font-ibm-plex-sans",
   display: "swap",
 });
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["500", "700"],
+  variable: "--font-jetbrains-mono",
+  display: "swap",
+});
+
+// Light is the default for first-time visitors; only an explicit saved
+// preference may enable dark mode. Runs before paint to avoid a wrong-theme flash.
+// UI-03+ theme switching: set localStorage "fitpal-theme" to "light" | "dark" and
+// toggle document.documentElement.classList.toggle("dark", theme === "dark").
+const themeInitScript = `(function(){try{if(localStorage.getItem("fitpal-theme")==="dark"){document.documentElement.classList.add("dark");}}catch(e){}})();`;
 
 export const metadata: Metadata = {
   title: {
@@ -39,8 +54,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${inter.variable} ${jakarta.variable} dark`}>
-      <body className="bg-wine-900 text-cream-100 antialiased selection:bg-wine-700 selection:text-cream-100">
+    <html
+      lang="en"
+      className={`${spaceGrotesk.variable} ${ibmPlexSans.variable} ${jetbrainsMono.variable}`}
+      suppressHydrationWarning
+    >
+      <body className="bg-wine-900 text-cream-100 antialiased">
+        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <SmoothScrollProvider>
           <noscript>
             <style>{`[data-motion-reveal]{opacity:1!important;transform:none!important}`}</style>
