@@ -3,6 +3,108 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* Semantic tokens. Light is the default theme; .dark overrides below. */
+  --canvas: #FAF8F5;
+  --surface-1: #FFFFFF;
+  --surface-2: #F1EDE6;
+  --surface-3: #E6E1D8;
+
+  --text-primary: #111111;
+  --text-secondary: #4A4A4A;
+  --text-muted: #575757;
+  --text-disabled: #8F8A80;
+  --text-inverse: #FAF8F5;
+
+  --ink: #000000;
+  --border-strong: #000000;
+  --border-subtle: rgba(0, 0, 0, 0.16);
+  --divider: rgba(0, 0, 0, 0.12);
+  --focus-ring: #000000;
+
+  --accent-primary: #C8FF00;
+  --accent-secondary: #FF5A36;
+  --accent-tertiary: #2B59FF;
+  --accent-highlight: #FFE600;
+  --on-accent-primary: #000000;
+  --on-accent-secondary: #000000;
+  --on-accent-tertiary: #FFFFFF;
+  --on-accent-highlight: #000000;
+  --link: #2B59FF;
+
+  --state-success: #C8FF00;
+  --state-warning: #FFE600;
+  --state-danger: #FF5A36;
+  --state-info: #2B59FF;
+
+  --overlay: rgba(0, 0, 0, 0.55);
+  --shadow-color: #000000;
+
+  /* Transitional aliases for marketing components not yet migrated (UI-03).
+     In light mode they map onto the semantic palette; .dark restores the
+     original editorial values so existing pages keep their current look. */
+  --wine-950: var(--surface-1);
+  --wine-900: var(--canvas);
+  --wine-800: var(--surface-2);
+  --wine-700: var(--surface-3);
+  --wine-600: var(--accent-primary);
+  --wine-500: #DCD6CC;
+
+  --cream-100: var(--text-primary);
+  --cream-200: var(--text-secondary);
+  --cream-300: var(--text-muted);
+  --cream-400: var(--text-muted);
+
+  /* Coral is a fill colour in light mode; this text-bearing alias uses a
+     darker step that still passes AA (7.15:1 on canvas). */
+  --accent-clay: #A3200B;
+  --accent-sand: var(--accent-tertiary);
+
+  --border-hairline: var(--border-subtle);
+  --border-hairline-strong: rgba(0, 0, 0, 0.28);
+  --divider-subtle: var(--divider);
+
+  --background: var(--canvas);
+  --foreground: var(--text-primary);
+  --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.dark {
+  --canvas: #0B0B0B;
+  --surface-1: #141414;
+  --surface-2: #1C1C1C;
+  --surface-3: #262626;
+
+  --text-primary: #FAF8F5;
+  --text-secondary: #C9C5BD;
+  --text-muted: #8A8A8A;
+  --text-disabled: #5C5C5C;
+  --text-inverse: #0B0B0B;
+
+  --ink: #FAF8F5;
+  --border-strong: #FAF8F5;
+  --border-subtle: rgba(250, 248, 245, 0.16);
+  --divider: rgba(250, 248, 245, 0.12);
+  --focus-ring: #FAF8F5;
+
+  --accent-primary: #C8FF00;
+  --accent-secondary: #FF5A36;
+  --accent-tertiary: #2B59FF;
+  --accent-highlight: #FFE600;
+  --on-accent-primary: #000000;
+  --on-accent-secondary: #000000;
+  --on-accent-tertiary: #FFFFFF;
+  --on-accent-highlight: #000000;
+  --link: #6B8AFF;
+
+  --state-success: #C8FF00;
+  --state-warning: #FFE600;
+  --state-danger: #FF5A36;
+  --state-info: #6B8AFF;
+
+  --overlay: rgba(0, 0, 0, 0.70);
+  --shadow-color: #FAF8F5;
+
+  /* Original editorial palette, preserved for existing components. */
   --wine-950: #1B050C;
   --wine-900: #2A0812;
   --wine-800: #3A0D1A;
@@ -17,25 +119,55 @@
 
   --accent-clay: #C9795A;
   --accent-sand: #D9BE8A;
-  --focus-ring: #F0D9AE;
 
   --border-hairline: rgba(247, 240, 228, 0.12);
   --border-hairline-strong: rgba(247, 240, 228, 0.24);
   --divider-subtle: rgba(247, 240, 228, 0.08);
-
-  --background: var(--wine-900);
-  --foreground: var(--cream-100);
-  --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
 
-  --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
-  --font-display: var(--font-jakarta), var(--font-inter), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: var(--font-ibm-plex-sans), ui-sans-serif, system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --font-display: var(--font-space-grotesk), var(--font-ibm-plex-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 
+  /* Semantic palette */
+  --color-canvas: var(--canvas);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+
+  --color-ink: var(--ink);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-muted: var(--text-muted);
+  --color-text-disabled: var(--text-disabled);
+  --color-text-inverse: var(--text-inverse);
+
+  --color-border-strong: var(--border-strong);
+  --color-border-subtle: var(--border-subtle);
+  --color-divider: var(--divider);
+
+  --color-accent-primary: var(--accent-primary);
+  --color-accent-secondary: var(--accent-secondary);
+  --color-accent-tertiary: var(--accent-tertiary);
+  --color-accent-highlight: var(--accent-highlight);
+  --color-on-accent-primary: var(--on-accent-primary);
+  --color-on-accent-secondary: var(--on-accent-secondary);
+  --color-on-accent-tertiary: var(--on-accent-tertiary);
+  --color-on-accent-highlight: var(--on-accent-highlight);
+  --color-link: var(--link);
+
+  --color-state-success: var(--state-success);
+  --color-state-warning: var(--state-warning);
+  --color-state-danger: var(--state-danger);
+  --color-state-info: var(--state-info);
+
+  --color-overlay: var(--overlay);
+
+  /* Legacy editorial palette (transitional until UI-03) */
   --color-wine-950: var(--wine-950);
   --color-wine-900: var(--wine-900);
   --color-wine-800: var(--wine-800);
@@ -62,6 +194,10 @@
 
 @layer base {
   html {
+    color-scheme: light;
+  }
+
+  html.dark {
     color-scheme: dark;
   }
 
@@ -77,13 +213,19 @@
   h1,
   h2,
   h3,
-  h4 {
-    color: var(--cream-100);
+  h4,
+  h5,
+  h6 {
+    color: var(--text-primary);
     font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    text-wrap: balance;
   }
 
   p {
-    color: var(--cream-200);
+    color: var(--text-secondary);
+    text-wrap: pretty;
   }
 
   a {
@@ -91,13 +233,21 @@
     text-underline-offset: 4px;
   }
 
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+
   ::selection {
-    background: var(--wine-600);
-    color: var(--cream-100);
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
   }
 
   :focus-visible {
-    outline: 2px solid var(--focus-ring);
+    outline: 3px solid var(--focus-ring);
     outline-offset: 3px;
   }
 }
@@ -115,84 +265,168 @@
     }
   }
 
+  /* Typography scale (UI-01). Line heights are unitless equivalents of the
+     specified px pairs; the px value is exact at the token's canonical size. */
+  .type-display-xl {
+    font-family: var(--font-display);
+    font-size: clamp(2.25rem, 6vw, 4rem);
+    font-weight: 700;
+    letter-spacing: -0.04em;
+    line-height: 0.9375; /* 60/64 */
+    color: var(--text-primary);
+    text-wrap: balance;
+  }
+
   .type-display {
     font-family: var(--font-display);
-    font-size: clamp(2.5rem, 6.4vw, 4.25rem);
-    font-weight: 600;
-    letter-spacing: -0.03em;
-    line-height: 1.02;
-    color: var(--cream-100);
+    font-size: clamp(2rem, 4.5vw, 3rem);
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    line-height: 0.9583; /* 46/48 */
+    color: var(--text-primary);
     text-wrap: balance;
   }
 
   .type-headline {
     font-family: var(--font-display);
-    font-size: clamp(2rem, 3.8vw, 2.75rem);
-    font-weight: 600;
-    letter-spacing: -0.025em;
-    line-height: 1.06;
-    color: var(--cream-100);
+    font-size: clamp(1.75rem, 3.4vw, 2.25rem);
+    font-weight: 700;
+    letter-spacing: -0.03em;
+    line-height: 1.0556; /* 38/36 */
+    color: var(--text-primary);
     text-wrap: balance;
   }
 
   .type-title {
     font-family: var(--font-display);
-    font-size: 1.0625rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.35;
-    color: var(--cream-100);
+    font-size: 1.75rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1429; /* 32/28 */
+    color: var(--text-primary);
   }
 
-  .type-metric {
+  .type-subtitle {
     font-family: var(--font-display);
-    font-size: clamp(1.75rem, 3vw, 2.25rem);
-    font-weight: 600;
-    letter-spacing: -0.025em;
-    line-height: 1;
-    color: var(--cream-100);
-    font-variant-numeric: tabular-nums;
+    font-size: 1.375rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.1818; /* 26/22 */
+    color: var(--text-primary);
+  }
+
+  .type-item {
+    font-family: var(--font-display);
+    font-size: 1.125rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1.3333; /* 24/18 */
+    color: var(--text-primary);
   }
 
   .type-body-lg {
-    font-size: 1.0625rem;
-    line-height: 1.65;
-    letter-spacing: -0.01em;
-    color: var(--cream-200);
+    font-size: 1.125rem;
+    font-weight: 400;
+    line-height: 1.4444; /* 26/18 */
+    color: var(--text-secondary);
   }
 
   .type-body {
-    font-size: 0.9375rem;
-    line-height: 1.65;
-    color: var(--cream-200);
+    font-size: 1rem;
+    font-weight: 400;
+    line-height: 1.5; /* 24/16 */
+    color: var(--text-secondary);
   }
 
-  .type-small {
-    font-size: 0.8125rem;
-    line-height: 1.55;
-    color: var(--cream-300);
+  .type-body-sm {
+    font-size: 0.875rem;
+    font-weight: 400;
+    line-height: 1.4286; /* 20/14 */
+    color: var(--text-secondary);
+  }
+
+  .type-label-lg {
+    font-family: var(--font-mono);
+    font-size: 0.875rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.2857; /* 18/14 */
+    text-transform: uppercase;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
   }
 
   .type-label {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 1.3333; /* 16/12 */
+    text-transform: uppercase;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .type-caption {
+    font-family: var(--font-mono);
     font-size: 0.6875rem;
     font-weight: 500;
-    letter-spacing: 0.16em;
-    line-height: 1.2;
+    letter-spacing: 0.06em;
+    line-height: 1.2727; /* 14/11 */
     text-transform: uppercase;
-    color: var(--cream-400);
+    color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+  }
+
+  .type-metric-xl {
+    font-family: var(--font-mono);
+    font-size: 3.5rem;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 0.9286; /* 52/56 */
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .type-metric {
+    font-family: var(--font-mono);
+    font-size: 2rem;
+    font-weight: 700;
+    letter-spacing: -0.01em;
+    line-height: 1; /* 32/32 */
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .type-metric-sm {
+    font-family: var(--font-mono);
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: 0;
+    line-height: 1.2; /* 24/20 */
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Compatibility aliases kept for existing components. */
+  .type-small {
+    font-size: 0.875rem;
+    font-weight: 400;
+    line-height: 1.4286;
+    color: var(--text-muted);
   }
 
   .type-eyebrow {
     display: inline-flex;
     align-items: center;
     gap: 0.625rem;
-    font-size: 0.6875rem;
-    font-weight: 500;
-    letter-spacing: 0.16em;
-    line-height: 1.2;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    line-height: 1.3333;
     text-transform: uppercase;
-    color: var(--cream-400);
+    color: var(--text-muted);
   }
 
   .button-primary {
