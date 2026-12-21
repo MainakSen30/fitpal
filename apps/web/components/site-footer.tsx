@@ -46,24 +46,30 @@ export function SiteFooter() {
       initial="hidden"
       whileInView="visible"
       viewport={viewport}
-      className="border-t border-hairline bg-wine-950"
+      className="border-t-[3px] border-border-strong bg-surface-1"
     >
       <div className="container-editorial py-10 lg:py-12">
         <div className="flex flex-col gap-8 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-2.5">
-            <FitPalMark className="h-7 w-7 rounded-[6px]" />
-            <span className="font-display text-sm font-semibold tracking-tight text-cream-100">FitPal</span>
+          <div className="flex items-center gap-3">
+            <FitPalMark className="h-9 w-9" />
+            <span className="font-display text-xl font-bold uppercase leading-none tracking-[-0.03em] text-text-primary">
+              FitPal
+            </span>
           </div>
-          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-7 gap-y-3 text-[13px] text-cream-300">
+          <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-6 gap-y-3">
             {links.map(({ label, href }) => (
-              <Link key={`${href}-${label}`} href={href} className="transition-colors hover:text-cream-100">
+              <Link
+                key={`${href}-${label}`}
+                href={href}
+                className="type-label border-b-[3px] border-transparent pb-1 text-text-secondary transition-colors hover:border-accent-primary hover:text-text-primary"
+              >
                 {label}
               </Link>
             ))}
           </nav>
         </div>
-        <div className="mt-8 border-t border-divider pt-5">
-          <p className="type-label text-cream-400">© 2026 FitPal Inc.</p>
+        <div className="mt-8 border-t-2 border-border-subtle pt-5">
+          <p className="type-caption text-text-muted">© 2026 FitPal Inc.</p>
         </div>
       </div>
     </motion.footer>
