@@ -1,9 +1,11 @@
+import { Children } from "react";
 import type { ReactNode } from "react";
 
 /**
- * A small pixel-faced card that flips into its value. The visual is purely
- * presentational: the front face is decorative and the back keeps the real
- * text in the accessibility tree. GSAP drives the `--flip` custom property.
+ * Renders a value as a run of small pixel-faced flip cards, one per character.
+ * The visual is presentational: the wrapper exposes the full value through
+ * `aria-label` and the characters themselves are hidden from assistive tech.
+ * GSAP drives each card's `--flip` custom property.
  */
 export function FlipNumber({
   children,
@@ -14,10 +16,28 @@ export function FlipNumber({
   small?: boolean;
   className?: string;
 }) {
+  const text = Children.toArray(children).join("");
+  const characters = Array.from(text);
+
   return (
-    <span data-flip className={`flip-card ${small ? "flip-card--sm" : ""} ${className}`}>
-      <span className="flip-face flip-front" aria-hidden="true" />
-      <span className="flip-face flip-back">{children}</span>
+    <span role="img" aria-label={text} className={`flip-number ${className}`}>
+      {characters.map((character, index) =>
+        character === " " ? (
+          <span key={index} aria-hidden="true" className="whitespace-pre">
+            {" "}
+          </span>
+        ) : (
+          <span
+            key={index}
+            data-flip
+            aria-hidden="true"
+            className={`flip-card ${small ? "flip-card--sm" : ""}`}
+          >
+            <span className="flip-face flip-front" />
+            <span className="flip-face flip-back">{character}</span>
+          </span>
+        ),
+      )}
     </span>
   );
 }
