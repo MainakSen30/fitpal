@@ -22,11 +22,19 @@ const stamps = [
 export default function RoutinesPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section>
+      <section className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-14 pt-28 sm:pt-32 lg:pb-16 lg:pt-36">
           <MotionReveal>
             <FeatureIntro
-              title="Custom Routines & Splits"
+              title={
+                <>
+                  Custom{" "}
+                  <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                    Routines
+                  </span>{" "}
+                  & Splits
+                </>
+              }
               body="Build your perfect training program. Create Push/Pull/Legs, Upper/Lower, or any custom split tailored to your goals. Start any routine instantly with all your targets pre-loaded."
               layout="split"
             />
