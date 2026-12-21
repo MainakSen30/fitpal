@@ -22,7 +22,7 @@ const stripStyles = [
 export default function ProgressPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section>
+      <section className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="lg:col-span-6">
@@ -52,7 +52,7 @@ export default function ProgressPage() {
         </div>
       </section>
 
-      <section className="bg-surface-1">
+      <section className="bg-surface-1 pt-16 lg:pt-24">
         <div className="container-editorial">
           <MotionReveal inView className="grid gap-[3px] border-y-[3px] border-border-strong bg-border-strong sm:grid-cols-2 lg:grid-cols-4">
             {points.map((point, index) => (
