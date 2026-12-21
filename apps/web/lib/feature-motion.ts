@@ -2,6 +2,22 @@
 
 import { gsap } from "@/lib/gsap";
 
+/**
+ * Arms every flip card at the pixel face and flips it into its value.
+ * Must be called inside a GSAP context: the `gsap.set` is reverted on cleanup,
+ * which restores the plain, fully visible number.
+ */
+export function flipReveal(timeline: gsap.core.Timeline, targets: Element[], position?: gsap.Position) {
+  if (!targets.length) return;
+
+  gsap.set(targets, { "--flip": 0 });
+  timeline.to(
+    targets,
+    { "--flip": 1, duration: 0.6, stagger: 0.05, ease: "power2.out" },
+    position,
+  );
+}
+
 type HeroSequenceOptions = {
   /** Direction the product visual enters from. */
   visual?: "left" | "right" | "bottom";
@@ -41,6 +57,8 @@ export function featureHeroSequence(scope: HTMLElement, { visual = "right" }: He
   }
   if (accent.length) timeline.from(accent, { x: -14, y: -14, autoAlpha: 0, duration: 0.5 }, "-=0.6");
 
+  flipReveal(timeline, q("[data-flip]"), "-=0.45");
+
   return timeline;
 }
 
@@ -64,6 +82,8 @@ export function revealTimeline(scope: HTMLElement, steps: RevealStep[], start = 
     const targets = scope.querySelectorAll(target);
     if (targets.length) timeline.from(targets, from, position);
   }
+
+  flipReveal(timeline, [...scope.querySelectorAll("[data-flip]")], 0);
 
   return timeline;
 }
