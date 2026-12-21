@@ -15,12 +15,20 @@ const points = [
 export default function LogbookPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="border-b-[3px] border-border-strong">
+      <section>
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="lg:col-span-7">
               <FeatureIntro
-                title="Complete Logbook & PRs"
+                title={
+                  <>
+                    Complete{" "}
+                    <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                      Logbook
+                    </span>{" "}
+                    & PRs
+                  </>
+                }
                 body="Every workout saved forever. Browse your complete history, review past sessions in detail with full exercise breakdowns, and track all your personal records as they happen."
               />
             </MotionReveal>
