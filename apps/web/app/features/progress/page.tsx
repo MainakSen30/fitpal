@@ -12,15 +12,29 @@ const points = [
   { title: "Progress Trends", desc: "Data-driven insights to optimize your training" },
 ];
 
+const stripStyles = [
+  { cell: "bg-accent-primary hover:bg-accent-highlight", text: "text-on-accent-primary" },
+  { cell: "bg-surface-1 hover:bg-accent-highlight", text: "group-hover:text-on-accent-highlight" },
+  { cell: "bg-surface-1 hover:bg-accent-secondary", text: "group-hover:text-on-accent-secondary" },
+  { cell: "bg-surface-1 hover:bg-accent-tertiary", text: "group-hover:text-on-accent-tertiary" },
+];
+
 export default function ProgressPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="border-b-[3px] border-border-strong">
+      <section>
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="lg:col-span-6">
               <FeatureIntro
-                title="Weekly Progress & Analytics"
+                title={
+                  <>
+                    Weekly Progress{" "}
+                    <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                      & Analytics
+                    </span>
+                  </>
+                }
                 body="Visualize your gains with comprehensive weekly stats. Track workouts, sets, volume, and time while comparing week-over-week to optimize your training."
               />
             </MotionReveal>
@@ -44,10 +58,10 @@ export default function ProgressPage() {
             {points.map((point, index) => (
               <div
                 key={point.title}
-                className={`px-5 py-8 lg:px-8 lg:py-10 ${index === 0 ? "bg-accent-primary" : "bg-surface-1"}`}
+                className={`group px-5 py-8 transition-colors lg:px-8 lg:py-10 ${stripStyles[index].cell}`}
               >
-                <h2 className={`type-title ${index === 0 ? "text-on-accent-primary" : ""}`}>{point.title}</h2>
-                <p className={`type-body-sm mt-3 ${index === 0 ? "text-on-accent-primary" : ""}`}>{point.desc}</p>
+                <h2 className={`type-title transition-colors ${stripStyles[index].text}`}>{point.title}</h2>
+                <p className={`type-body-sm mt-3 transition-colors ${stripStyles[index].text}`}>{point.desc}</p>
               </div>
             ))}
           </MotionReveal>
