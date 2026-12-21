@@ -16,7 +16,7 @@ const points = [
 export default function OfflineSyncPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section>
+      <section className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="flex justify-center lg:order-1 lg:col-span-4 lg:justify-start" delay={0.06}>
@@ -31,7 +31,14 @@ export default function OfflineSyncPage() {
 
             <MotionReveal className="lg:order-2 lg:col-span-8">
               <FeatureIntro
-                title="100% Offline Ready"
+                title={
+                  <>
+                    <span className="bg-accent-highlight px-2 text-on-accent-highlight [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                      100%
+                    </span>{" "}
+                    Offline Ready
+                  </>
+                }
                 body="Gym basement with no signal? No problem. Log your entire workout offline and it syncs automatically when you're back online. Never miss a rep."
               />
             </MotionReveal>
