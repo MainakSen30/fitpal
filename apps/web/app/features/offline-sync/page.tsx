@@ -3,6 +3,7 @@
 import { WifiOff } from "lucide-react";
 import { PhoneMockup, OfflineSyncMockup } from "@/components/phone-mockup";
 import { FeatureIntro } from "@/components/feature-intro";
+import { FlipNumber } from "@/components/flip-number";
 import { SiteCta } from "@/components/site-cta";
 import { featureHeroSequence, revealTimeline } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
@@ -70,7 +71,9 @@ export default function OfflineSyncPage() {
           <div className="grid gap-[3px] bg-border-strong sm:grid-cols-2">
             {points.map((point, index) => (
               <div data-reveal key={point.title} className="bg-surface-1 p-6 sm:p-8 lg:p-10">
-                <span className="type-label">0{index + 1}</span>
+                <span className="type-label">
+                  <FlipNumber small>0{index + 1}</FlipNumber>
+                </span>
                 <h2 className="type-title mt-5">{point.title}</h2>
                 <p className="type-body mt-2">{point.desc}</p>
               </div>
