@@ -2,6 +2,7 @@
 
 import { PhoneMockup, WorkoutLoggingMockup } from "@/components/phone-mockup";
 import { FeatureIntro } from "@/components/feature-intro";
+import { FlipNumber } from "@/components/flip-number";
 import { SiteCta } from "@/components/site-cta";
 import { featureHeroSequence, revealTimeline } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
@@ -88,7 +89,9 @@ export default function WorkoutLoggingPage() {
                 <h2 className="type-item">{point.title}</h2>
                 <p className="type-body mt-1 max-w-xl">{point.desc}</p>
               </div>
-              <span className={`type-label px-1.5 text-on-accent-primary ${marks[index]}`}>0{index + 1}</span>
+              <span className={`type-label px-1.5 text-on-accent-primary ${marks[index]}`}>
+                <FlipNumber small>0{index + 1}</FlipNumber>
+              </span>
             </div>
           ))}
         </div>
