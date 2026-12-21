@@ -31,7 +31,14 @@ export default function RestTimerPage() {
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-24 lg:pt-36">
         <MotionReveal className="mx-auto max-w-4xl">
           <FeatureIntro
-            title="Smart Rest Timer"
+            title={
+              <>
+                Smart{" "}
+                <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                  Rest Timer
+                </span>
+              </>
+            }
             body="Stay on track with automatic rest countdowns. Get notified when you're ready for your next set so you maximize efficiency and recovery between sets."
             layout="centered"
           />
