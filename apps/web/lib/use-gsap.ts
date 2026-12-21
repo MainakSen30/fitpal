@@ -12,10 +12,14 @@ export type GsapContext = {
   scope: HTMLElement;
 };
 
+type GsapCleanup = void | (() => void);
+
 /**
  * Runs a GSAP setup callback inside a `gsap.context` scoped to the returned
  * ref. The context is reverted on unmount and on dependency change, which also
  * kills every ScrollTrigger created inside it and restores original styles.
+ * Return a cleanup function for anything the context does not own, such as a
+ * `gsap.matchMedia()` instance.
  *
  * Reduced motion: the callback is skipped entirely, so markup stays in its
  * final visible state and no content depends on the animation running.
@@ -29,7 +33,7 @@ export type GsapContext = {
  * }, []);
  */
 export function useGsap<T extends HTMLElement = HTMLDivElement>(
-  callback: (context: GsapContext) => void,
+  callback: (context: GsapContext) => GsapCleanup,
   deps: DependencyList = [],
 ) {
   const scope = useRef<T>(null);
@@ -40,11 +44,15 @@ export function useGsap<T extends HTMLElement = HTMLDivElement>(
     if (!element || reducedMotion || prefersReducedMotion()) return;
 
     registerGsap();
+    let cleanup: GsapCleanup = undefined;
     const context = gsap.context(() => {
-      callback({ gsap, scope: element });
+      cleanup = callback({ gsap, scope: element });
     }, element);
 
-    return () => context.revert();
+    return () => {
+      cleanup?.();
+      context.revert();
+    };
   }, [reducedMotion, ...deps]);
 
   return scope;
