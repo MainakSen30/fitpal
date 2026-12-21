@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { ArrowUpRight, Trophy } from "lucide-react";
 import { PhoneMockup, HeroSessionMockup, WorkoutLoggingMockup } from "@/components/phone-mockup";
+import { FlipNumber } from "@/components/flip-number";
 import { SiteCta } from "@/components/site-cta";
+import { flipReveal } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
 
 const glance = [
@@ -72,6 +74,8 @@ export default function Home() {
         .from(q("[data-hero-plate]"), { x: -12, y: -12, autoAlpha: 0, duration: 0.5 }, "-=0.6")
         .from(q("[data-hero-stamp]"), { scale: 0.85, rotate: -9, autoAlpha: 0, duration: 0.45 }, "-=0.35")
         .from(q("[data-hero-glance] > *"), { y: 16, autoAlpha: 0, stagger: 0.06, duration: 0.45 }, "-=0.3");
+
+      flipReveal(tl, q("[data-flip]"), "-=0.2");
     };
 
     const mm = gsap.matchMedia();
@@ -96,15 +100,11 @@ export default function Home() {
       .from(q("[data-console-metric]"), { y: 16, autoAlpha: 0, stagger: 0.1 }, "-=0.45")
       .from(q("[data-console-phone]"), { x: 28, autoAlpha: 0, duration: 0.8 }, "-=0.65")
       .from(q("[data-console-link]"), { y: 8, autoAlpha: 0 }, "-=0.4");
+
+    flipReveal(tl, q("[data-flip]"), "-=0.3");
   }, []);
 
   const statsBand = useGsap<HTMLElement>(({ gsap, scope }) => {
-    const numbers = scope.querySelectorAll("[data-stat-value]");
-    const pixelGradient =
-      "repeating-linear-gradient(to bottom, #000 0 calc(var(--pixel) - var(--pixel-gap)), transparent calc(var(--pixel) - var(--pixel-gap)) var(--pixel)), repeating-linear-gradient(to right, #000 0 calc(var(--pixel) - var(--pixel-gap)), transparent calc(var(--pixel) - var(--pixel-gap)) var(--pixel))";
-
-    gsap.set(numbers, { maskImage: pixelGradient, maskComposite: "intersect" });
-
     const tl = gsap.timeline({
       scrollTrigger: { trigger: scope, start: "top 85%", once: true },
     });
@@ -115,19 +115,9 @@ export default function Home() {
       stagger: 0.08,
       duration: 0.6,
       ease: "power3.out",
-    }).fromTo(
-      numbers,
-      { "--pixel": "24px", "--pixel-gap": "5px" },
-      {
-        "--pixel": "2px",
-        "--pixel-gap": "0px",
-        duration: 1.1,
-        ease: "steps(7)",
-        stagger: 0.08,
-        onComplete: () => gsap.set(numbers, { maskImage: "none" }),
-      },
-      0.15,
-    );
+    });
+
+    flipReveal(tl, [...scope.querySelectorAll("[data-flip]")], 0.15);
   }, []);
 
   const featuresIndex = useGsap<HTMLElement>(({ gsap, scope }) => {
@@ -257,7 +247,9 @@ export default function Home() {
           <div className="grid grid-cols-2 gap-px border-y-[3px] border-border-strong bg-border-strong lg:grid-cols-4">
             {stats.map((stat) => (
               <div data-stat key={stat.label} className="bg-accent-primary px-5 py-8 lg:px-8 lg:py-10">
-                <div data-stat-value className="type-metric-xl text-on-accent-primary">{stat.value}</div>
+                <div className="type-metric-xl text-on-accent-primary">
+                  <FlipNumber>{stat.value}</FlipNumber>
+                </div>
                 <div className="type-small mt-3 text-on-accent-primary">{stat.label}</div>
               </div>
             ))}
