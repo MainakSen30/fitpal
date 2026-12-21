@@ -2,6 +2,7 @@
 
 import { PhoneMockup, LogbookMockup } from "@/components/phone-mockup";
 import { FeatureIntro } from "@/components/feature-intro";
+import { FlipNumber } from "@/components/flip-number";
 import { SiteCta } from "@/components/site-cta";
 import { featureHeroSequence, revealTimeline } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
@@ -77,7 +78,7 @@ export default function LogbookPage() {
                 data-chip
                 className={`type-metric-sm flex h-10 w-10 items-center justify-center border-2 border-border-strong ${rowStyles[index].chip}`}
               >
-                0{index + 1}
+                <FlipNumber small>0{index + 1}</FlipNumber>
               </span>
               <h2 className="type-item">{point.title}</h2>
               <p className="type-body">{point.desc}</p>
