@@ -158,7 +158,9 @@
   --color-on-accent-secondary: var(--on-accent-secondary);
   --color-on-accent-tertiary: var(--on-accent-tertiary);
   --color-on-accent-highlight: var(--on-accent-highlight);
-  --color-link: var(--link);
+  /* Named link-text, not link: a text-link utility would override the
+     .text-link component class used by existing pages. */
+  --color-link-text: var(--link);
 
   --color-state-success: var(--state-success);
   --color-state-warning: var(--state-warning);
@@ -429,64 +431,68 @@
     color: var(--text-muted);
   }
 
-  .button-primary {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.5rem;
-    border: 1px solid transparent;
-    border-radius: 9999px;
-    background: var(--cream-100);
-    color: var(--wine-950);
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
-    transition: background-color 150ms var(--ease-editorial), border-color 150ms var(--ease-editorial), transform 120ms var(--ease-editorial);
-  }
-
-  .button-primary:hover {
-    background: var(--cream-200);
-  }
-
-  .button-primary:active {
-    transform: scale(0.985);
-  }
-
+  .button-primary,
   .button-secondary {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 0.5rem;
-    border: 1px solid var(--border-hairline-strong);
-    border-radius: 9999px;
-    background: transparent;
-    color: var(--cream-100);
-    font-weight: 500;
+    border: 3px solid var(--border-strong);
+    border-radius: 0;
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
     line-height: 1;
+    text-transform: uppercase;
     white-space: nowrap;
-    transition: background-color 150ms var(--ease-editorial), border-color 150ms var(--ease-editorial), transform 120ms var(--ease-editorial);
+    box-shadow: 4px 4px 0 var(--shadow-color);
+    transition: transform 120ms var(--ease-editorial), box-shadow 120ms var(--ease-editorial), background-color 120ms var(--ease-editorial);
+  }
+
+  .button-primary {
+    background: var(--accent-primary);
+    color: var(--on-accent-primary);
+  }
+
+  .button-secondary {
+    background: var(--canvas);
+    color: var(--text-primary);
+  }
+
+  .button-primary:hover,
+  .button-secondary:hover {
+    transform: translate(-2px, -2px);
+    box-shadow: 6px 6px 0 var(--shadow-color);
   }
 
   .button-secondary:hover {
-    background: rgba(247, 240, 228, 0.06);
-    border-color: var(--cream-300);
+    background: var(--accent-highlight);
   }
 
+  .button-primary:active,
   .button-secondary:active {
-    transform: scale(0.985);
+    transform: translate(4px, 4px);
+    box-shadow: 0 0 0 var(--shadow-color);
   }
 
   .text-link {
     display: inline-flex;
     align-items: center;
     gap: 0.5rem;
-    color: var(--cream-100);
-    font-weight: 500;
+    border-bottom: 3px solid currentColor;
+    padding-bottom: 0.25rem;
+    color: var(--text-primary);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
     transition: color 150ms var(--ease-editorial);
   }
 
   .text-link:hover {
-    color: var(--cream-300);
+    color: var(--link);
   }
 
   .text-link svg {
