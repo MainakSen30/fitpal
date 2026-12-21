@@ -2,6 +2,7 @@
 
 import { PhoneMockup, RoutinesMockup } from "@/components/phone-mockup";
 import { FeatureIntro } from "@/components/feature-intro";
+import { FlipNumber } from "@/components/flip-number";
 import { SiteCta } from "@/components/site-cta";
 import { featureHeroSequence, revealTimeline } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
@@ -73,7 +74,7 @@ export default function RoutinesPage() {
                     data-stamp
                     className={`type-label flex h-11 w-11 flex-shrink-0 items-center justify-center border-[3px] border-border-strong ${stamps[index]}`}
                   >
-                    0{index + 1}
+                    <FlipNumber small>0{index + 1}</FlipNumber>
                   </span>
                   <div>
                     <h2 className="type-title">{point.title}</h2>
