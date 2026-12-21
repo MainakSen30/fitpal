@@ -103,18 +103,18 @@ function ScreenHeader({ label, title, aside }: { label: string; title: string; a
 }
 
 function SetToggle({
-  index,
   done,
   onToggle,
   item,
   status,
+  label,
   children,
 }: {
-  index: number;
   done: boolean;
   onToggle: () => void;
   item: Variants;
   status: Variants;
+  label: string;
   children: ReactNode;
 }) {
   return (
@@ -123,7 +123,7 @@ function SetToggle({
       variants={item}
       type="button"
       aria-pressed={done}
-      aria-label={`Set ${index + 1}`}
+      aria-label={label}
       onClick={onToggle}
       className="flex w-full items-center justify-between border-t-2 border-border-subtle py-2 text-left transition-colors first:border-t-0 hover:bg-accent-primary/15"
     >
@@ -177,11 +177,11 @@ export function HeroSessionMockup() {
         {heroSets.map((set, index) => (
           <SetToggle
             key={index}
-            index={index}
             done={sets[index]}
             onToggle={() => setSets((current) => current.map((done, itemIndex) => (itemIndex === index ? !done : done)))}
             item={item}
             status={status}
+            label={`Set ${index + 1} ${set.w} lbs × ${set.r}`}
           >
             <div className="flex items-center gap-2 text-[12px] tabular-data text-text-primary">
               <span className="text-text-muted">{index + 1}</span>
@@ -224,11 +224,11 @@ export function WorkoutLoggingMockup() {
         {loggingSets.map((set, index) => (
           <SetToggle
             key={index}
-            index={index}
             done={sets[index]}
             onToggle={() => setSets((current) => current.map((done, itemIndex) => (itemIndex === index ? !done : done)))}
             item={item}
             status={status}
+            label={`Set ${index + 1} ${set.w} lbs × ${set.r}`}
           >
             <div className="flex items-center gap-2 text-[12px] tabular-data text-text-primary">
               <span className="text-text-muted">{index + 1}</span>
