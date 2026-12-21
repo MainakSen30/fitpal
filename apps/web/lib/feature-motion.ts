@@ -13,7 +13,7 @@ export function flipReveal(timeline: gsap.core.Timeline, targets: Element[], pos
   gsap.set(targets, { "--flip": 0 });
   timeline.to(
     targets,
-    { "--flip": 1, duration: 0.6, stagger: 0.05, ease: "power2.out" },
+    { "--flip": 1, duration: 0.45, stagger: { each: 0.03, from: "random" }, ease: "power2.out" },
     position,
   );
 }
