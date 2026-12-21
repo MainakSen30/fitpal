@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { Transition, Variants } from "framer-motion";
 import { WifiOff } from "lucide-react";
+import { FlipNumber } from "@/components/flip-number";
 import { useEditorialMotion } from "@/lib/motion-system";
 
 interface PhoneMockupProps {
@@ -184,9 +185,13 @@ export function HeroSessionMockup() {
           >
             <div className="flex items-center gap-2 text-[12px] tabular-data text-text-primary">
               <span className="text-text-muted">{index + 1}</span>
-              <span>{set.w} lbs</span>
+              <span>
+                <FlipNumber small>{set.w}</FlipNumber> lbs
+              </span>
               <span className="text-text-muted">×</span>
-              <span>{set.r}</span>
+              <span>
+                <FlipNumber small>{set.r}</FlipNumber>
+              </span>
             </div>
           </SetToggle>
         ))}
@@ -227,7 +232,9 @@ export function WorkoutLoggingMockup() {
           >
             <div className="flex items-center gap-2 text-[12px] tabular-data text-text-primary">
               <span className="text-text-muted">{index + 1}</span>
-              <span>{set.w} lbs × {set.r}</span>
+              <span>
+                <FlipNumber small>{set.w}</FlipNumber> lbs × <FlipNumber small>{set.r}</FlipNumber>
+              </span>
             </div>
           </SetToggle>
         ))}
@@ -270,7 +277,7 @@ export function RoutinesMockup() {
                 transition={transition}
                 reduce={reduce}
               >
-                {6 - index} exercises
+                <FlipNumber small>{6 - index}</FlipNumber> exercises
               </DetailShift>
             </div>
             <button
@@ -367,7 +374,7 @@ export function ProgressMockup() {
                 transition={transition}
                 reduce={reduce}
               >
-                {stat.v}
+                <FlipNumber small>{stat.v}</FlipNumber>
               </DetailShift>
               <div className="mt-1.5 text-[10px] uppercase tracking-[0.12em] text-text-muted">{stat.l}</div>
             </motion.button>
@@ -403,7 +410,7 @@ export function RestTimerMockup() {
           data-preview-value
           className="inline-block"
         >
-          {formatRestTime(seconds)}
+          <FlipNumber small>{formatRestTime(seconds)}</FlipNumber>
         </motion.span>
       </motion.div>
       <motion.div data-motion-reveal variants={item} className="mb-10 text-[12px] text-text-secondary">Next: Incline DB Press</motion.div>
@@ -479,7 +486,9 @@ export function OfflineSyncMockup() {
           <motion.div data-motion-reveal variants={item} key={index} className="flex items-center justify-between border-t-2 border-border-subtle py-2 first:border-t-0">
             <div className="flex items-center gap-2 text-[12px] tabular-data text-text-primary">
               <span className="text-text-muted">{index + 1}</span>
-              <span>{set.w} lbs × {set.r}</span>
+              <span>
+                <FlipNumber small>{set.w}</FlipNumber> lbs × <FlipNumber small>{set.r}</FlipNumber>
+              </span>
             </div>
             <motion.div data-motion-reveal variants={status} className="h-4 w-4 border-2 border-border-strong bg-accent-primary" />
           </motion.div>
