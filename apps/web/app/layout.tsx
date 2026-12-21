@@ -59,7 +59,7 @@ export default function RootLayout({
       className={`${spaceGrotesk.variable} ${ibmPlexSans.variable} ${jetbrainsMono.variable}`}
       suppressHydrationWarning
     >
-      <body className="bg-wine-900 text-cream-100 antialiased">
+      <body className="bg-canvas text-text-primary antialiased">
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <SmoothScrollProvider>
           <noscript>
@@ -68,7 +68,7 @@ export default function RootLayout({
           <MotionProvider>
             <a
               href="#main-content"
-              className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-100 focus:rounded-control focus:bg-cream-100 focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-wine-950"
+              className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-100 focus:border-[3px] focus:border-border-strong focus:bg-accent-primary focus:px-4 focus:py-3 focus:font-mono focus:text-xs focus:font-bold focus:uppercase focus:tracking-[0.05em] focus:text-on-accent-primary"
             >
               Skip to content
             </a>
