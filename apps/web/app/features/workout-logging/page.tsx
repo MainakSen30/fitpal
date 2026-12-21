@@ -12,15 +12,31 @@ const points = [
   { title: "Optimized for Speed", desc: "Designed for one-handed use between sets in the gym" },
 ];
 
+const marks = ["bg-accent-primary", "bg-accent-primary/55", "bg-accent-highlight", "bg-accent-highlight/55"];
+
+const rowTints = [
+  "hover:bg-accent-primary/15",
+  "hover:bg-accent-primary/10",
+  "hover:bg-accent-highlight/25",
+  "hover:bg-accent-highlight/15",
+];
+
 export default function WorkoutLoggingPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="border-b-[3px] border-border-strong">
+      <section>
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-24 lg:pt-36">
           <div className="grid gap-14 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="lg:col-span-8">
               <FeatureIntro
-                title="Quick Workout Logging"
+                title={
+                  <>
+                    Quick Workout{" "}
+                    <span className="bg-accent-highlight px-2 text-on-accent-highlight [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                      Logging
+                    </span>
+                  </>
+                }
                 body="Log sets, reps, and weights faster than ever. Start from scratch or from a routine, track your progress set by set, and hit new PRs with intelligent auto-fill and instant PR detection."
               />
             </MotionReveal>
@@ -48,17 +64,17 @@ export default function WorkoutLoggingPage() {
             {points.map((point, index) => (
               <div
                 key={point.title}
-                className="flex items-start gap-4 border-b-2 border-border-subtle px-5 py-6 last:border-b-0 sm:gap-6 sm:px-6"
+                className={`flex items-start gap-4 border-b-2 border-border-subtle px-5 py-6 transition-colors last:border-b-0 sm:gap-6 sm:px-6 ${rowTints[index]}`}
               >
                 <span
-                  className="mt-1 h-4 w-4 flex-shrink-0 border-2 border-border-strong bg-accent-primary"
+                  className={`mt-1 h-4 w-4 flex-shrink-0 border-2 border-border-strong ${marks[index]}`}
                   aria-hidden="true"
                 />
                 <div className="flex-1">
                   <h2 className="type-item">{point.title}</h2>
                   <p className="type-body mt-1 max-w-xl">{point.desc}</p>
                 </div>
-                <span className="type-label text-text-muted">0{index + 1}</span>
+                <span className={`type-label px-1.5 text-on-accent-primary ${marks[index]}`}>0{index + 1}</span>
               </div>
             ))}
           </div>
