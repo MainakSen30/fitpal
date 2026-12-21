@@ -205,10 +205,10 @@
      specified px pairs; the px value is exact at the token's canonical size. */
   .type-display-xl {
     font-family: var(--font-display);
-    font-size: clamp(2.75rem, 8.5vw, 6.5rem);
+    font-size: clamp(3rem, 9.5vw, 7.25rem);
     font-weight: 700;
-    letter-spacing: -0.05em;
-    line-height: 0.88;
+    letter-spacing: -0.055em;
+    line-height: 0.86;
     color: var(--text-primary);
     text-wrap: balance;
   }
