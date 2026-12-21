@@ -4,7 +4,7 @@ import Link from "next/link";
 import { motion } from "framer-motion";
 import { ArrowUpRight, Trophy } from "lucide-react";
 import { MotionReveal } from "@/components/motion-reveal";
-import { PhoneMockup, HeroSessionMockup } from "@/components/phone-mockup";
+import { PhoneMockup, HeroSessionMockup, WorkoutLoggingMockup } from "@/components/phone-mockup";
 import { SiteCta } from "@/components/site-cta";
 import { useEditorialMotion } from "@/lib/motion-system";
 
@@ -61,42 +61,66 @@ export default function Home() {
 
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
-        <div className="grid grid-cols-1 gap-14 lg:grid-cols-12 lg:gap-16">
-          <motion.div variants={stagger} initial="hidden" animate="visible" className="lg:col-span-7">
-            <motion.div data-motion-reveal variants={item} className="type-eyebrow">
-              <span className="h-[3px] w-6 bg-text-primary" aria-hidden="true" />
-              <span>Mobile-First Workout Tracker</span>
+      {/* Hero */}
+      <section className="border-b-[3px] border-border-strong">
+        <div className="container-editorial pb-14 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
+          <div className="grid gap-14 lg:grid-cols-12 lg:items-center lg:gap-10">
+            <motion.div variants={stagger} initial="hidden" animate="visible" className="lg:col-span-7">
+              <motion.div data-motion-reveal variants={item} className="type-eyebrow">
+                <span className="h-[3px] w-6 bg-text-primary" aria-hidden="true" />
+                <span>Mobile-First Workout Tracker</span>
+              </motion.div>
+              <motion.h1 data-motion-reveal variants={item} className="type-display-xl mt-6 max-w-3xl uppercase">
+                Track your workouts.
+                <br />
+                <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
+                  Own your progress.
+                </span>
+              </motion.h1>
+              <motion.p data-motion-reveal variants={item} className="type-body-lg mt-6 max-w-xl">
+                The simplest way to log every set, build your routines, and track your strength progress. Everything you
+                need to stay consistent, all in one place.
+              </motion.p>
+              <motion.div data-motion-reveal variants={item} className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
+                <Link href="#download" className="button-primary px-6 py-3 text-sm">
+                  Download FitPal Free
+                </Link>
+                <Link href="/features/workout-logging" className="text-link text-sm">
+                  Explore Features
+                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </motion.div>
             </motion.div>
-            <motion.h1 data-motion-reveal variants={item} className="type-display mt-6 max-w-2xl">
-              Track Your Workouts.
-              <br />
-              Own Your Progress.
-            </motion.h1>
-            <motion.p data-motion-reveal variants={item} className="type-body-lg mt-6 max-w-xl">
-              The simplest way to log every set, build your routines, and track your strength progress. Everything you
-              need to stay consistent, all in one place.
-            </motion.p>
-            <motion.div data-motion-reveal variants={item} className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
-              <Link href="#download" className="button-primary px-6 py-3 text-sm">
-                Download FitPal Free
-              </Link>
-              <Link href="/features/workout-logging" className="text-link text-sm">
-                Explore Features
-                <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-              </Link>
-            </motion.div>
-          </motion.div>
 
-          <MotionReveal className="lg:col-span-5 lg:pt-3" delay={0.06}>
-            <div className="border-t-2 border-border-strong">
-              {glance.map((item) => (
-                <div key={item.label} className="flex items-baseline justify-between gap-6 border-b-2 border-border-strong py-5">
-                  <div className="flex items-baseline gap-4">
-                    <span className="type-label w-6 flex-shrink-0">{item.index}</span>
-                    <span className="type-title">{item.label}</span>
-                  </div>
-                  <span className="type-metric text-right">{item.value}</span>
+            <MotionReveal className="lg:col-span-5" delay={0.06}>
+              <div className="relative mx-auto w-fit">
+                <div
+                  className="absolute -left-3 -top-3 h-full w-full border-[3px] border-border-strong bg-accent-primary"
+                  aria-hidden="true"
+                />
+                <PhoneMockup className="relative">
+                  <HeroSessionMockup />
+                </PhoneMockup>
+                <span className="type-label absolute -bottom-4 -right-3 rotate-[-3deg] border-[3px] border-border-strong bg-accent-highlight px-3 py-1.5 text-on-accent-highlight shadow-[3px_3px_0_var(--shadow-color)]">
+                  Free · No Ads
+                </span>
+              </div>
+            </MotionReveal>
+          </div>
+        </div>
+
+        <div className="container-editorial pb-10 lg:pb-14">
+          <MotionReveal delay={0.1}>
+            <div className="grid gap-[3px] border-[3px] border-border-strong bg-border-strong sm:grid-cols-3">
+              {glance.map((glanceItem) => (
+                <div
+                  key={glanceItem.label}
+                  className="flex items-baseline justify-between gap-4 bg-surface-1 px-5 py-4"
+                >
+                  <span className="type-label">
+                    {glanceItem.index} / {glanceItem.label}
+                  </span>
+                  <span className="type-metric-sm">{glanceItem.value}</span>
                 </div>
               ))}
             </div>
@@ -104,116 +128,139 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Product showcase */}
       <motion.section
         data-motion-reveal
         variants={section}
         initial="hidden"
         whileInView="visible"
         viewport={viewport}
-        className="container-editorial pb-16 lg:pb-24"
+        className="container-editorial py-16 lg:py-24"
       >
-        <div className="border-[3px] border-border-strong bg-surface-1 shadow-[6px_6px_0_var(--shadow-color)]">
+        <div className="border-[3px] border-border-strong bg-surface-1 shadow-[8px_8px_0_var(--shadow-color)]">
           <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong bg-accent-primary px-5 py-4 sm:px-8">
             <div className="flex items-center gap-3">
               <span className="h-2.5 w-2.5 bg-text-primary" aria-hidden="true" />
               <span className="type-label text-on-accent-primary">Active Session</span>
             </div>
-            <span className="type-label hidden text-on-accent-primary sm:inline">Workout Logging</span>
+            <span className="type-label hidden text-on-accent-primary sm:inline">Workout Logging / 01</span>
           </div>
 
-          <div className="grid gap-10 px-5 py-10 sm:px-8 lg:grid-cols-12 lg:items-stretch lg:gap-12 lg:py-14">
-            <div className="lg:col-span-4 lg:flex lg:flex-col lg:justify-between">
-              <div className="border-t-2 border-border-strong">
-                <div className="border-b-2 border-border-strong py-5">
+          <div className="grid lg:grid-cols-12">
+            <div className="flex flex-col justify-between gap-10 border-b-[3px] border-border-strong p-5 sm:p-8 lg:col-span-5 lg:border-b-0 lg:border-r-[3px]">
+              <div className="border-t-[3px] border-border-strong">
+                <div className="border-b-[3px] border-border-strong py-5">
                   <div className="flex items-center justify-between gap-4">
                     <span className="type-label text-text-secondary">Weekly Volume</span>
-                    <span className="type-label bg-accent-primary px-1.5 text-on-accent-primary">+14.2%</span>
+                    <span className="type-label bg-accent-secondary px-1.5 text-on-accent-secondary">+14.2%</span>
                   </div>
-                  <div className="type-metric mt-3">
+                  <div className="type-metric-xl mt-3">
                     14,850 <span className="type-label align-middle text-text-muted">lbs</span>
                   </div>
                 </div>
-                <div className="border-b-2 border-border-strong py-5">
+                <div className="border-b-[3px] border-border-strong py-5">
                   <div className="flex items-center gap-2.5">
-                    <Trophy className="h-3.5 w-3.5 text-text-primary" aria-hidden="true" />
+                    <Trophy className="h-3.5 w-3.5 text-accent-secondary" aria-hidden="true" />
                     <span className="type-label text-text-secondary">New PR</span>
                   </div>
                   <div className="type-title mt-3">Bench 255 lbs</div>
                 </div>
               </div>
-              <Link href="/features/workout-logging" className="text-link mt-6 text-sm">
+              <Link href="/features/workout-logging" className="text-link text-sm">
                 Learn more
                 <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
               </Link>
             </div>
 
-            <div className="flex justify-center lg:col-span-8 lg:justify-end">
+            <div className="flex items-center justify-center bg-surface-2 p-5 sm:p-10 lg:col-span-7">
               <PhoneMockup>
-                <HeroSessionMockup />
+                <WorkoutLoggingMockup />
               </PhoneMockup>
             </div>
           </div>
         </div>
       </motion.section>
 
-      <section className="border-y-[3px] border-border-strong">
+      {/* Stats band */}
+      <section className="bg-accent-primary">
         <div className="container-editorial">
-          <motion.div variants={stagger} initial="hidden" whileInView="visible" viewport={viewport} className="grid grid-cols-2 gap-px bg-border-subtle lg:grid-cols-4">
+          <motion.div
+            variants={stagger}
+            initial="hidden"
+            whileInView="visible"
+            viewport={viewport}
+            className="grid grid-cols-2 gap-px border-y-[3px] border-border-strong bg-border-strong lg:grid-cols-4"
+          >
             {stats.map((stat, index) => (
-              <motion.div data-motion-reveal variants={item} key={stat.label} className="bg-surface-1 px-5 py-8 lg:px-8 lg:py-10">
-                <span className="type-label">0{index + 1}</span>
-                <div className="type-metric mt-4">{stat.value}</div>
-                <div className="type-small mt-2">{stat.label}</div>
+              <motion.div
+                data-motion-reveal
+                variants={item}
+                key={stat.label}
+                className="bg-accent-primary px-5 py-8 lg:px-8 lg:py-10"
+              >
+                <span className="type-label text-on-accent-primary">0{index + 1}</span>
+                <div className="type-metric mt-4 text-on-accent-primary">{stat.value}</div>
+                <div className="type-small mt-2 text-on-accent-primary">{stat.label}</div>
               </motion.div>
             ))}
           </motion.div>
         </div>
       </section>
 
+      {/* Features */}
       <section id="features" className="container-editorial scroll-mt-24 py-20 lg:py-28">
-        <div className="grid gap-12 lg:grid-cols-12 lg:gap-16">
-          <motion.div
-            data-motion-reveal
-            variants={section}
-            initial="hidden"
-            whileInView="visible"
-            viewport={viewport}
-            className="lg:col-span-4"
-          >
-            <span className="type-label">Features</span>
+        <motion.div
+          data-motion-reveal
+          variants={section}
+          initial="hidden"
+          whileInView="visible"
+          viewport={viewport}
+          className="grid gap-8 lg:grid-cols-12 lg:items-end lg:gap-16"
+        >
+          <div className="lg:col-span-7">
+            <span className="type-label">Features / 06</span>
             <h2 className="type-headline mt-4 max-w-md">Everything You Need to Own Your Progress.</h2>
-            <p className="type-body-lg mt-5 max-w-sm">
-              From logging every set to tracking personal records, FitPal keeps your training organised and your
-              progress visible.
-            </p>
-          </motion.div>
+          </div>
+          <p className="type-body-lg max-w-sm lg:col-span-5 lg:pb-1">
+            From logging every set to tracking personal records, FitPal keeps your training organised and your
+            progress visible.
+          </p>
+        </motion.div>
 
-          <motion.div variants={stagger} initial="hidden" whileInView="visible" viewport={viewport} className="lg:col-span-8">
-            <div className="border-t-2 border-border-strong">
-              {features.map((feature, index) => (
-                <MotionLink
-                  data-motion-reveal
-                  variants={item}
-                  key={feature.href}
-                  href={feature.href}
-                  className="feature-row group grid gap-2 border-b-2 border-border-strong py-6 transition-colors hover:bg-accent-highlight sm:grid-cols-[2.5rem_1fr_auto] sm:items-baseline sm:gap-6 sm:px-3"
-                >
-                  <span className="type-label">0{index + 1}</span>
-                  <div>
-                    <h3 className="type-title">{feature.title}</h3>
-                    <p className="type-body mt-1.5 max-w-lg">{feature.description}</p>
-                  </div>
-                  <span className="type-label flex items-center gap-2 text-text-secondary transition-colors group-hover:text-text-primary">
-                    Learn more
-                    <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </span>
-                </MotionLink>
-              ))}
-            </div>
-          </motion.div>
-        </div>
+        <motion.div
+          variants={stagger}
+          initial="hidden"
+          whileInView="visible"
+          viewport={viewport}
+          className="mt-12 border-t-[3px] border-border-strong lg:mt-16"
+        >
+          {features.map((feature, index) => (
+            <MotionLink
+              data-motion-reveal
+              variants={item}
+              key={feature.href}
+              href={feature.href}
+              className="group grid items-start gap-3 border-b-[3px] border-border-strong px-2 py-8 transition-colors hover:bg-accent-primary sm:grid-cols-[4rem_1fr_auto] sm:gap-6 lg:grid-cols-12 lg:items-baseline lg:gap-8 lg:px-4"
+            >
+              <span className="type-metric-sm text-text-muted transition-colors group-hover:text-on-accent-primary lg:col-span-1">
+                0{index + 1}
+              </span>
+              <h3 className="type-headline transition-colors group-hover:text-on-accent-primary lg:col-span-4">
+                {feature.title}
+              </h3>
+              <p className="type-body max-w-2xl transition-colors group-hover:text-on-accent-primary lg:col-span-6">
+                {feature.description}
+              </p>
+              <span className="type-label flex items-center gap-2 text-text-secondary transition-colors group-hover:text-on-accent-primary sm:justify-self-end lg:col-span-1">
+                Open
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </MotionLink>
+          ))}
+        </motion.div>
       </section>
 
+      {/* Final CTA */}
       <SiteCta
         id="download"
         actions={[
