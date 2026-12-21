@@ -22,7 +22,7 @@ const stamps = [
 export default function RoutinesPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="border-b-[3px] border-border-strong">
+      <section>
         <div className="container-editorial pb-14 pt-28 sm:pt-32 lg:pb-16 lg:pt-36">
           <MotionReveal>
             <FeatureIntro
