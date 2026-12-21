@@ -26,7 +26,6 @@ export default function RoutinesPage() {
         <div className="container-editorial pb-14 pt-28 sm:pt-32 lg:pb-16 lg:pt-36">
           <MotionReveal>
             <FeatureIntro
-              index="02"
               title="Custom Routines & Splits"
               body="Build your perfect training program. Create Push/Pull/Legs, Upper/Lower, or any custom split tailored to your goals. Start any routine instantly with all your targets pre-loaded."
               layout="split"
@@ -39,10 +38,6 @@ export default function RoutinesPage() {
         <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
           <MotionReveal className="lg:col-span-5" delay={0.06}>
             <div className="w-full">
-              <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
-                <span className="type-label">Training</span>
-                <span className="type-label">02 / 06</span>
-              </div>
               <div className="flex justify-center lg:justify-start">
                 <PhoneMockup>
                   <RoutinesMockup />

@@ -12,13 +12,12 @@ const points = [
   { title: "Haptic Alerts", desc: "Gentle vibration when rest is complete" },
 ];
 
-function PointList({ items, start }: { items: typeof points; start: number }) {
+function PointList({ items }: { items: typeof points }) {
   return (
     <MotionReveal inView className="border-t-[3px] border-border-strong">
-      {items.map((point, index) => (
+      {items.map((point) => (
         <div key={point.title} className="border-b-[3px] border-border-strong py-6">
-          <span className="type-label">0{start + index}</span>
-          <h2 className="type-title mt-3">{point.title}</h2>
+          <h2 className="type-title">{point.title}</h2>
           <p className="type-body mt-2">{point.desc}</p>
         </div>
       ))}
@@ -32,7 +31,6 @@ export default function RestTimerPage() {
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-24 lg:pt-36">
         <MotionReveal className="mx-auto max-w-4xl">
           <FeatureIntro
-            index="05"
             title="Smart Rest Timer"
             body="Stay on track with automatic rest countdowns. Get notified when you're ready for your next set so you maximize efficiency and recovery between sets."
             layout="centered"
@@ -41,15 +39,11 @@ export default function RestTimerPage() {
 
         <div className="mx-auto mt-14 grid max-w-5xl gap-10 lg:mt-20 lg:grid-cols-[1fr_minmax(0,320px)_1fr] lg:items-start lg:gap-12">
           <div className="order-2 lg:order-1 lg:pt-6">
-            <PointList items={points.slice(0, 2)} start={1} />
+            <PointList items={points.slice(0, 2)} />
           </div>
 
           <MotionReveal className="order-1 lg:order-2" delay={0.06}>
             <div className="w-full">
-              <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
-                <span className="type-label">Rest Time</span>
-                <span className="type-label">05 / 06</span>
-              </div>
               <div className="flex justify-center">
                 <PhoneMockup>
                   <RestTimerMockup />
@@ -59,7 +53,7 @@ export default function RestTimerPage() {
           </MotionReveal>
 
           <div className="order-3 lg:pt-6">
-            <PointList items={points.slice(2)} start={3} />
+            <PointList items={points.slice(2)} />
           </div>
         </div>
       </section>

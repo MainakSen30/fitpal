@@ -19,12 +19,8 @@ export default function OfflineSyncPage() {
       <section className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
-            <MotionReveal className="flex justify-center lg:order-1 lg:col-span-5 lg:justify-start" delay={0.06}>
+            <MotionReveal className="flex justify-center lg:order-1 lg:col-span-4 lg:justify-start" delay={0.06}>
               <div className="w-full max-w-[360px]">
-                <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
-                  <span className="type-label">Session</span>
-                  <span className="type-label">06 / 06</span>
-                </div>
                 <div className="flex justify-center lg:justify-start">
                   <PhoneMockup>
                     <OfflineSyncMockup />
@@ -33,9 +29,8 @@ export default function OfflineSyncPage() {
               </div>
             </MotionReveal>
 
-            <MotionReveal className="lg:order-2 lg:col-span-7">
+            <MotionReveal className="lg:order-2 lg:col-span-8">
               <FeatureIntro
-                index="06"
                 title="100% Offline Ready"
                 body="Gym basement with no signal? No problem. Log your entire workout offline and it syncs automatically when you're back online. Never miss a rep."
               />
@@ -46,12 +41,9 @@ export default function OfflineSyncPage() {
 
       <section className="container-editorial pb-20 pt-16 lg:pb-24 lg:pt-24">
         <MotionReveal inView className="border-[3px] border-border-strong bg-surface-1 shadow-[6px_6px_0_var(--shadow-color)]">
-          <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong bg-accent-highlight px-5 py-4 sm:px-8">
-            <div className="flex items-center gap-2.5">
-              <WifiOff className="h-3.5 w-3.5 text-on-accent-highlight" aria-hidden="true" />
-              <span className="type-label tracking-[0.1em] text-on-accent-highlight">Offline Mode - Saved Locally</span>
-            </div>
-            <span className="type-label hidden text-on-accent-highlight sm:inline">Device</span>
+          <div className="flex items-center gap-2.5 border-b-[3px] border-border-strong bg-accent-highlight px-5 py-4 sm:px-8">
+            <WifiOff className="h-3.5 w-3.5 text-on-accent-highlight" aria-hidden="true" />
+            <span className="type-label tracking-[0.1em] text-on-accent-highlight">Offline Mode - Saved Locally</span>
           </div>
           <div className="grid gap-[3px] bg-border-strong sm:grid-cols-2">
             {points.map((point, index) => (
