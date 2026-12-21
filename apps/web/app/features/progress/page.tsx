@@ -1,9 +1,10 @@
 "use client";
 
-import { MotionReveal } from "@/components/motion-reveal";
 import { PhoneMockup, ProgressMockup } from "@/components/phone-mockup";
 import { FeatureIntro } from "@/components/feature-intro";
 import { SiteCta } from "@/components/site-cta";
+import { featureHeroSequence, revealTimeline } from "@/lib/feature-motion";
+import { useGsap } from "@/lib/use-gsap";
 
 const points = [
   { title: "Weekly Overview", desc: "Workouts, sets, volume, and time at a glance" },
@@ -20,12 +21,22 @@ const stripStyles = [
 ];
 
 export default function ProgressPage() {
+  const hero = useGsap<HTMLElement>(({ scope }) => {
+    featureHeroSequence(scope, { visual: "right" });
+  }, []);
+
+  const strip = useGsap<HTMLElement>(({ scope }) => {
+    revealTimeline(scope, [
+      { target: "[data-reveal]", from: { y: 18, scale: 0.98, autoAlpha: 0, stagger: 0.07 } },
+    ]);
+  }, []);
+
   return (
     <div className="overflow-x-hidden antialiased">
-      <section className="border-b-[3px] border-border-strong">
+      <section ref={hero} className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
-            <MotionReveal className="lg:col-span-6">
+            <div className="lg:col-span-6">
               <FeatureIntro
                 title={
                   <>
@@ -37,26 +48,27 @@ export default function ProgressPage() {
                 }
                 body="Visualize your gains with comprehensive weekly stats. Track workouts, sets, volume, and time while comparing week-over-week to optimize your training."
               />
-            </MotionReveal>
+            </div>
 
-            <MotionReveal className="lg:col-span-6 lg:justify-self-end" delay={0.06}>
+            <div className="lg:col-span-6 lg:justify-self-end">
               <div className="w-full max-w-[360px]">
-                <div className="flex justify-center lg:justify-end">
+                <div data-hero-visual className="flex justify-center lg:justify-end">
                   <PhoneMockup>
                     <ProgressMockup />
                   </PhoneMockup>
                 </div>
               </div>
-            </MotionReveal>
+            </div>
           </div>
         </div>
       </section>
 
-      <section className="bg-surface-1 pt-16 lg:pt-24">
+      <section ref={strip} className="bg-surface-1 pt-16 lg:pt-24">
         <div className="container-editorial">
-          <MotionReveal inView className="grid gap-[3px] border-y-[3px] border-border-strong bg-border-strong sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-[3px] border-y-[3px] border-border-strong bg-border-strong sm:grid-cols-2 lg:grid-cols-4">
             {points.map((point, index) => (
               <div
+                data-reveal
                 key={point.title}
                 className={`group px-5 py-8 transition-colors lg:px-8 lg:py-10 ${stripStyles[index].cell}`}
               >
@@ -64,7 +76,7 @@ export default function ProgressPage() {
                 <p className={`type-body-sm mt-3 transition-colors ${stripStyles[index].text}`}>{point.desc}</p>
               </div>
             ))}
-          </MotionReveal>
+          </div>
         </div>
       </section>
 
