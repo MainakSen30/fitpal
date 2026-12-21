@@ -11,9 +11,9 @@ import { useEditorialMotion } from "@/lib/motion-system";
 const MotionLink = motion.create(Link);
 
 const glance = [
-  { index: "01", value: "0.4s", label: "Set Logging" },
-  { index: "02", value: "100%", label: "Offline Ready" },
-  { index: "03", value: "Smart", label: "PR Tracking" },
+  { value: "0.4s", label: "Set Logging" },
+  { value: "100%", label: "Offline Ready" },
+  { value: "Smart", label: "PR Tracking" },
 ];
 
 const stats = [
@@ -66,11 +66,7 @@ export default function Home() {
         <div className="container-editorial pb-14 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
           <div className="grid gap-14 lg:grid-cols-12 lg:items-center lg:gap-10">
             <motion.div variants={stagger} initial="hidden" animate="visible" className="lg:col-span-7">
-              <motion.div data-motion-reveal variants={item} className="type-eyebrow">
-                <span className="h-[3px] w-6 bg-text-primary" aria-hidden="true" />
-                <span>Mobile-First Workout Tracker</span>
-              </motion.div>
-              <motion.h1 data-motion-reveal variants={item} className="type-display-xl mt-6 max-w-3xl uppercase">
+              <motion.h1 data-motion-reveal variants={item} className="type-display-xl max-w-3xl uppercase">
                 Track your workouts.
                 <br />
                 <span className="bg-accent-primary px-2 text-on-accent-primary [-webkit-box-decoration-break:clone] [box-decoration-break:clone]">
@@ -113,14 +109,9 @@ export default function Home() {
           <MotionReveal delay={0.1}>
             <div className="grid gap-[3px] border-[3px] border-border-strong bg-border-strong sm:grid-cols-3">
               {glance.map((glanceItem) => (
-                <div
-                  key={glanceItem.label}
-                  className="flex items-baseline justify-between gap-4 bg-surface-1 px-5 py-4"
-                >
-                  <span className="type-label">
-                    {glanceItem.index} / {glanceItem.label}
-                  </span>
-                  <span className="type-metric-sm">{glanceItem.value}</span>
+                <div key={glanceItem.label} className="flex flex-col gap-2 bg-surface-1 px-5 py-5">
+                  <span className="type-metric">{glanceItem.value}</span>
+                  <span className="type-label">{glanceItem.label}</span>
                 </div>
               ))}
             </div>
@@ -138,12 +129,9 @@ export default function Home() {
         className="container-editorial py-16 lg:py-24"
       >
         <div className="border-[3px] border-border-strong bg-surface-1 shadow-[8px_8px_0_var(--shadow-color)]">
-          <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong bg-accent-primary px-5 py-4 sm:px-8">
-            <div className="flex items-center gap-3">
-              <span className="h-2.5 w-2.5 bg-text-primary" aria-hidden="true" />
-              <span className="type-label text-on-accent-primary">Active Session</span>
-            </div>
-            <span className="type-label hidden text-on-accent-primary sm:inline">Workout Logging / 01</span>
+          <div className="flex items-center gap-3 border-b-[3px] border-border-strong bg-accent-primary px-5 py-4 sm:px-8">
+            <span className="h-2.5 w-2.5 bg-text-primary" aria-hidden="true" />
+            <h2 className="type-title text-on-accent-primary">Active Session</h2>
           </div>
 
           <div className="grid lg:grid-cols-12">
@@ -191,16 +179,15 @@ export default function Home() {
             viewport={viewport}
             className="grid grid-cols-2 gap-px border-y-[3px] border-border-strong bg-border-strong lg:grid-cols-4"
           >
-            {stats.map((stat, index) => (
+            {stats.map((stat) => (
               <motion.div
                 data-motion-reveal
                 variants={item}
                 key={stat.label}
                 className="bg-accent-primary px-5 py-8 lg:px-8 lg:py-10"
               >
-                <span className="type-label text-on-accent-primary">0{index + 1}</span>
-                <div className="type-metric mt-4 text-on-accent-primary">{stat.value}</div>
-                <div className="type-small mt-2 text-on-accent-primary">{stat.label}</div>
+                <div className="type-metric-xl text-on-accent-primary">{stat.value}</div>
+                <div className="type-small mt-3 text-on-accent-primary">{stat.label}</div>
               </motion.div>
             ))}
           </motion.div>
@@ -217,11 +204,10 @@ export default function Home() {
           viewport={viewport}
           className="grid gap-8 lg:grid-cols-12 lg:items-end lg:gap-16"
         >
-          <div className="lg:col-span-7">
-            <span className="type-label">Features / 06</span>
-            <h2 className="type-headline mt-4 max-w-md">Everything You Need to Own Your Progress.</h2>
+          <div className="lg:col-span-8">
+            <h2 className="type-display max-w-3xl">Everything You Need to Own Your Progress.</h2>
           </div>
-          <p className="type-body-lg max-w-sm lg:col-span-5 lg:pb-1">
+          <p className="type-body-lg max-w-sm lg:col-span-4 lg:pb-1">
             From logging every set to tracking personal records, FitPal keeps your training organised and your
             progress visible.
           </p>
