@@ -15,7 +15,7 @@ const points = [
 
 export default function OfflineSyncPage() {
   return (
-    <div className="overflow-x-hidden text-cream-100 antialiased">
+    <div className="overflow-x-hidden antialiased">
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
         <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
           <MotionReveal className="lg:order-2 lg:col-span-7">
@@ -28,7 +28,7 @@ export default function OfflineSyncPage() {
 
           <MotionReveal className="flex justify-center lg:order-1 lg:col-span-5 lg:justify-start" delay={0.06}>
             <div className="w-full max-w-[360px]">
-              <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
+              <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
                 <span className="type-label">Session</span>
                 <span className="type-label">06 / 06</span>
               </div>
@@ -43,17 +43,17 @@ export default function OfflineSyncPage() {
       </section>
 
       <section className="container-editorial pb-20 lg:pb-24">
-        <MotionReveal inView className="panel overflow-hidden">
-          <div className="flex items-center justify-between gap-4 border-b border-hairline px-5 py-4 sm:px-8">
+        <MotionReveal inView className="border-[3px] border-border-strong bg-surface-1 shadow-[6px_6px_0_var(--shadow-color)]">
+          <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong px-5 py-4 sm:px-8">
             <div className="flex items-center gap-2.5">
-              <WifiOff className="h-3.5 w-3.5 text-accent-clay" aria-hidden="true" />
-              <span className="type-label tracking-[0.1em] text-cream-200">Offline Mode - Saved Locally</span>
+              <WifiOff className="h-3.5 w-3.5 text-text-primary" aria-hidden="true" />
+              <span className="type-label tracking-[0.1em] text-text-primary">Offline Mode - Saved Locally</span>
             </div>
             <span className="type-label hidden sm:inline">Device</span>
           </div>
-          <div className="grid gap-px bg-hairline sm:grid-cols-2">
+          <div className="grid gap-[3px] bg-border-strong sm:grid-cols-2">
             {points.map((point, index) => (
-              <div key={point.title} className="bg-wine-900 p-6 sm:p-8 lg:p-10">
+              <div key={point.title} className="bg-surface-1 p-6 sm:p-8 lg:p-10">
                 <span className="type-label">0{index + 1}</span>
                 <h2 className="type-title mt-5">{point.title}</h2>
                 <p className="type-body mt-2">{point.desc}</p>

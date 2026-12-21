@@ -14,7 +14,7 @@ const points = [
 
 export default function RoutinesPage() {
   return (
-    <div className="overflow-x-hidden text-cream-100 antialiased">
+    <div className="overflow-x-hidden antialiased">
       <section className="container-editorial pb-12 pt-28 sm:pt-32 lg:pb-16 lg:pt-36">
         <MotionReveal>
           <FeatureIntro
@@ -30,7 +30,7 @@ export default function RoutinesPage() {
         <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
           <MotionReveal className="flex justify-center lg:col-span-5 lg:justify-start" delay={0.06}>
             <div className="w-full max-w-[360px]">
-              <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
+              <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
                 <span className="type-label">Training</span>
                 <span className="type-label">02 / 06</span>
               </div>
@@ -43,9 +43,9 @@ export default function RoutinesPage() {
           </MotionReveal>
 
           <MotionReveal inView className="lg:col-span-7">
-            <div className="grid gap-px border border-hairline bg-hairline sm:grid-cols-2">
+            <div className="grid gap-[3px] border-[3px] border-border-strong bg-border-strong sm:grid-cols-2">
               {points.map((point, index) => (
-                <div key={point.title} className="bg-wine-900 p-6 sm:p-8">
+                <div key={point.title} className="bg-surface-1 p-6 sm:p-8">
                   <span className="type-label">0{index + 1}</span>
                   <h2 className="type-title mt-5">{point.title}</h2>
                   <p className="type-body mt-2">{point.desc}</p>

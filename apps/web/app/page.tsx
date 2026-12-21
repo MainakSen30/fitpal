@@ -6,7 +6,6 @@ import { ArrowUpRight, Trophy } from "lucide-react";
 import { MotionReveal } from "@/components/motion-reveal";
 import { PhoneMockup, HeroSessionMockup } from "@/components/phone-mockup";
 import { SiteCta } from "@/components/site-cta";
-import { CometCard } from "@/components/ui/comet-card";
 import { useEditorialMotion } from "@/lib/motion-system";
 
 const MotionLink = motion.create(Link);
@@ -61,12 +60,12 @@ export default function Home() {
   const { item, section, stagger, viewport } = useEditorialMotion();
 
   return (
-    <div className="overflow-x-hidden text-cream-100 antialiased">
+    <div className="overflow-x-hidden antialiased">
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
         <div className="grid grid-cols-1 gap-14 lg:grid-cols-12 lg:gap-16">
           <motion.div variants={stagger} initial="hidden" animate="visible" className="lg:col-span-7">
             <motion.div data-motion-reveal variants={item} className="type-eyebrow">
-              <span className="h-px w-6 bg-accent-clay" aria-hidden="true" />
+              <span className="h-[3px] w-6 bg-text-primary" aria-hidden="true" />
               <span>Mobile-First Workout Tracker</span>
             </motion.div>
             <motion.h1 data-motion-reveal variants={item} className="type-display mt-6 max-w-2xl">
@@ -90,9 +89,9 @@ export default function Home() {
           </motion.div>
 
           <MotionReveal className="lg:col-span-5 lg:pt-3" delay={0.06}>
-            <div className="border-t border-hairline">
+            <div className="border-t-2 border-border-strong">
               {glance.map((item) => (
-                <div key={item.label} className="flex items-baseline justify-between gap-6 border-b border-hairline py-5">
+                <div key={item.label} className="flex items-baseline justify-between gap-6 border-b-2 border-border-strong py-5">
                   <div className="flex items-baseline gap-4">
                     <span className="type-label w-6 flex-shrink-0">{item.index}</span>
                     <span className="type-title">{item.label}</span>
@@ -113,31 +112,31 @@ export default function Home() {
         viewport={viewport}
         className="container-editorial pb-16 lg:pb-24"
       >
-        <div className="panel overflow-hidden">
-          <div className="flex items-center justify-between gap-4 border-b border-hairline px-5 py-4 sm:px-8">
+        <div className="border-[3px] border-border-strong bg-surface-1 shadow-[6px_6px_0_var(--shadow-color)]">
+          <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong bg-accent-primary px-5 py-4 sm:px-8">
             <div className="flex items-center gap-3">
-              <span className="h-1.5 w-1.5 rounded-full bg-accent-clay" aria-hidden="true" />
-              <span className="type-label text-cream-200">Active Session</span>
+              <span className="h-2.5 w-2.5 bg-text-primary" aria-hidden="true" />
+              <span className="type-label text-on-accent-primary">Active Session</span>
             </div>
-            <span className="type-label hidden sm:inline">Workout Logging</span>
+            <span className="type-label hidden text-on-accent-primary sm:inline">Workout Logging</span>
           </div>
 
           <div className="grid gap-10 px-5 py-10 sm:px-8 lg:grid-cols-12 lg:items-stretch lg:gap-12 lg:py-14">
             <div className="lg:col-span-4 lg:flex lg:flex-col lg:justify-between">
-              <div className="border-t border-hairline">
-                <div className="border-b border-hairline py-5">
+              <div className="border-t-2 border-border-strong">
+                <div className="border-b-2 border-border-strong py-5">
                   <div className="flex items-center justify-between gap-4">
-                    <span className="type-label text-cream-300">Weekly Volume</span>
-                    <span className="type-label text-accent-clay">+14.2%</span>
+                    <span className="type-label text-text-secondary">Weekly Volume</span>
+                    <span className="type-label bg-accent-primary px-1.5 text-on-accent-primary">+14.2%</span>
                   </div>
                   <div className="type-metric mt-3">
-                    14,850 <span className="type-label align-middle text-cream-400">lbs</span>
+                    14,850 <span className="type-label align-middle text-text-muted">lbs</span>
                   </div>
                 </div>
-                <div className="border-b border-hairline py-5">
+                <div className="border-b-2 border-border-strong py-5">
                   <div className="flex items-center gap-2.5">
-                    <Trophy className="h-3.5 w-3.5 text-accent-clay" aria-hidden="true" />
-                    <span className="type-label text-cream-300">New PR</span>
+                    <Trophy className="h-3.5 w-3.5 text-text-primary" aria-hidden="true" />
+                    <span className="type-label text-text-secondary">New PR</span>
                   </div>
                   <div className="type-title mt-3">Bench 255 lbs</div>
                 </div>
@@ -149,21 +148,19 @@ export default function Home() {
             </div>
 
             <div className="flex justify-center lg:col-span-8 lg:justify-end">
-              <CometCard className="mx-auto w-fit" rotateDepth={8} translateDepth={6}>
-                <PhoneMockup>
-                  <HeroSessionMockup />
-                </PhoneMockup>
-              </CometCard>
+              <PhoneMockup>
+                <HeroSessionMockup />
+              </PhoneMockup>
             </div>
           </div>
         </div>
       </motion.section>
 
-      <section className="border-y border-hairline">
+      <section className="border-y-[3px] border-border-strong">
         <div className="container-editorial">
-          <motion.div variants={stagger} initial="hidden" whileInView="visible" viewport={viewport} className="grid grid-cols-2 gap-px bg-hairline lg:grid-cols-4">
+          <motion.div variants={stagger} initial="hidden" whileInView="visible" viewport={viewport} className="grid grid-cols-2 gap-px bg-border-subtle lg:grid-cols-4">
             {stats.map((stat, index) => (
-              <motion.div data-motion-reveal variants={item} key={stat.label} className="bg-wine-900 px-5 py-8 lg:px-8 lg:py-10">
+              <motion.div data-motion-reveal variants={item} key={stat.label} className="bg-surface-1 px-5 py-8 lg:px-8 lg:py-10">
                 <span className="type-label">0{index + 1}</span>
                 <div className="type-metric mt-4">{stat.value}</div>
                 <div className="type-small mt-2">{stat.label}</div>
@@ -192,21 +189,21 @@ export default function Home() {
           </motion.div>
 
           <motion.div variants={stagger} initial="hidden" whileInView="visible" viewport={viewport} className="lg:col-span-8">
-            <div className="border-t border-hairline">
+            <div className="border-t-2 border-border-strong">
               {features.map((feature, index) => (
                 <MotionLink
                   data-motion-reveal
                   variants={item}
                   key={feature.href}
                   href={feature.href}
-                  className="feature-row group grid gap-2 border-b border-hairline py-6 transition-colors hover:bg-wine-800/30 sm:grid-cols-[2.5rem_1fr_auto] sm:items-baseline sm:gap-6 sm:px-3"
+                  className="feature-row group grid gap-2 border-b-2 border-border-strong py-6 transition-colors hover:bg-accent-highlight sm:grid-cols-[2.5rem_1fr_auto] sm:items-baseline sm:gap-6 sm:px-3"
                 >
                   <span className="type-label">0{index + 1}</span>
                   <div>
                     <h3 className="type-title">{feature.title}</h3>
                     <p className="type-body mt-1.5 max-w-lg">{feature.description}</p>
                   </div>
-                  <span className="type-label flex items-center gap-2 text-cream-300 transition-colors group-hover:text-cream-100">
+                  <span className="type-label flex items-center gap-2 text-text-secondary transition-colors group-hover:text-text-primary">
                     Learn more
                     <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </span>

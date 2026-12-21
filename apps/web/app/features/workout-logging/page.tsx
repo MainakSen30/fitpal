@@ -14,7 +14,7 @@ const points = [
 
 export default function WorkoutLoggingPage() {
   return (
-    <div className="overflow-x-hidden text-cream-100 antialiased">
+    <div className="overflow-x-hidden antialiased">
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-24 lg:pt-36">
         <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
           <MotionReveal className="lg:col-span-6">
@@ -27,7 +27,7 @@ export default function WorkoutLoggingPage() {
 
           <MotionReveal className="flex justify-center lg:col-span-6 lg:justify-end" delay={0.06}>
             <div className="w-full max-w-[360px]">
-              <div className="mb-5 hidden items-center justify-between border-b border-hairline pb-3 lg:flex">
+              <div className="mb-5 hidden items-center justify-between border-b-2 border-border-strong pb-3 lg:flex">
                 <span className="type-label">Current Session</span>
                 <span className="type-label">01 / 06</span>
               </div>
@@ -42,9 +42,9 @@ export default function WorkoutLoggingPage() {
       </section>
 
       <section className="container-editorial pb-20 lg:pb-24">
-        <MotionReveal inView className="grid gap-px border border-hairline bg-hairline sm:grid-cols-2">
+        <MotionReveal inView className="grid gap-[3px] border-[3px] border-border-strong bg-border-strong sm:grid-cols-2">
           {points.map((point, index) => (
-            <div key={point.title} className="bg-wine-900 p-6 sm:p-8 lg:p-10">
+            <div key={point.title} className="bg-surface-1 p-6 sm:p-8 lg:p-10">
               <span className="type-label">0{index + 1}</span>
               <h2 className="type-title mt-5">{point.title}</h2>
               <p className="type-body mt-2 max-w-sm">{point.desc}</p>

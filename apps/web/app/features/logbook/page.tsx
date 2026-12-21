@@ -14,7 +14,7 @@ const points = [
 
 export default function LogbookPage() {
   return (
-    <div className="overflow-x-hidden text-cream-100 antialiased">
+    <div className="overflow-x-hidden antialiased">
       <section className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-20 lg:pt-36">
         <div className="grid gap-12 lg:grid-cols-12 lg:items-center lg:gap-16">
           <MotionReveal className="lg:col-span-7">
@@ -27,7 +27,7 @@ export default function LogbookPage() {
 
           <MotionReveal className="lg:col-span-5 lg:sticky lg:top-24" delay={0.06}>
             <div className="mx-auto w-full max-w-[360px]">
-              <div className="mb-5 flex items-center justify-between border-b border-hairline pb-3">
+              <div className="mb-5 flex items-center justify-between border-b-2 border-border-strong pb-3">
                 <span className="type-label">History</span>
                 <span className="type-label">03 / 06</span>
               </div>
@@ -42,14 +42,14 @@ export default function LogbookPage() {
       </section>
 
       <section className="container-editorial pb-20 lg:pb-24">
-        <MotionReveal inView className="panel overflow-hidden">
-          <div className="flex items-center justify-between gap-4 border-b border-hairline px-5 py-4 sm:px-8">
-            <span className="type-label text-cream-200">Logbook</span>
+        <MotionReveal inView className="border-[3px] border-border-strong bg-surface-1 shadow-[6px_6px_0_var(--shadow-color)]">
+          <div className="flex items-center justify-between gap-4 border-b-[3px] border-border-strong px-5 py-4 sm:px-8">
+            <span className="type-label text-text-primary">Logbook</span>
           </div>
           {points.map((point, index) => (
             <div
               key={point.title}
-              className="grid gap-2 border-b border-hairline px-5 py-5 last:border-b-0 sm:grid-cols-[3.5rem_14rem_1fr] sm:items-baseline sm:gap-6 sm:px-8"
+              className="grid gap-2 border-b-2 border-border-subtle px-5 py-5 last:border-b-0 sm:grid-cols-[3.5rem_14rem_1fr] sm:items-baseline sm:gap-6 sm:px-8"
             >
               <span className="type-label">0{index + 1}</span>
               <h2 className="type-title">{point.title}</h2>

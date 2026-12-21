@@ -39,30 +39,6 @@
   --overlay: rgba(0, 0, 0, 0.55);
   --shadow-color: #000000;
 
-  /* Transitional aliases for marketing components not yet migrated (UI-03).
-     In light mode they map onto the semantic palette; .dark restores the
-     original editorial values so existing pages keep their current look. */
-  --wine-950: var(--surface-1);
-  --wine-900: var(--canvas);
-  --wine-800: var(--surface-2);
-  --wine-700: var(--surface-3);
-  --wine-600: var(--accent-primary);
-  --wine-500: #DCD6CC;
-
-  --cream-100: var(--text-primary);
-  --cream-200: var(--text-secondary);
-  --cream-300: var(--text-muted);
-  --cream-400: var(--text-muted);
-
-  /* Coral is a fill colour in light mode; this text-bearing alias uses a
-     darker step that still passes AA (7.15:1 on canvas). */
-  --accent-clay: #A3200B;
-  --accent-sand: var(--accent-tertiary);
-
-  --border-hairline: var(--border-subtle);
-  --border-hairline-strong: rgba(0, 0, 0, 0.28);
-  --divider-subtle: var(--divider);
-
   --background: var(--canvas);
   --foreground: var(--text-primary);
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
@@ -103,26 +79,6 @@
 
   --overlay: rgba(0, 0, 0, 0.70);
   --shadow-color: #FAF8F5;
-
-  /* Original editorial palette, preserved for existing components. */
-  --wine-950: #1B050C;
-  --wine-900: #2A0812;
-  --wine-800: #3A0D1A;
-  --wine-700: #4A1424;
-  --wine-600: #5C1B2D;
-  --wine-500: #713047;
-
-  --cream-100: #F7F0E4;
-  --cream-200: #EADFCB;
-  --cream-300: #CBB99F;
-  --cream-400: #A89279;
-
-  --accent-clay: #C9795A;
-  --accent-sand: #D9BE8A;
-
-  --border-hairline: rgba(247, 240, 228, 0.12);
-  --border-hairline-strong: rgba(247, 240, 228, 0.24);
-  --divider-subtle: rgba(247, 240, 228, 0.08);
 }
 
 @theme inline {
@@ -168,28 +124,6 @@
   --color-state-info: var(--state-info);
 
   --color-overlay: var(--overlay);
-
-  /* Legacy editorial palette (transitional until UI-03) */
-  --color-wine-950: var(--wine-950);
-  --color-wine-900: var(--wine-900);
-  --color-wine-800: var(--wine-800);
-  --color-wine-700: var(--wine-700);
-  --color-wine-600: var(--wine-600);
-  --color-wine-500: var(--wine-500);
-
-  --color-cream-100: var(--cream-100);
-  --color-cream-200: var(--cream-200);
-  --color-cream-300: var(--cream-300);
-  --color-cream-400: var(--cream-400);
-
-  --color-accent-clay: var(--accent-clay);
-  --color-accent-sand: var(--accent-sand);
-  --color-focus: var(--focus-ring);
-  --color-hairline: var(--border-hairline);
-  --color-hairline-strong: var(--border-hairline-strong);
-
-  --radius-card: 1rem;
-  --radius-control: 0.5rem;
 
   --breakpoint-2xl: 1440px;
 }
@@ -507,24 +441,6 @@
     transition: transform 150ms var(--ease-editorial);
   }
 
-  .preview-control {
-    transition: background-color 140ms var(--ease-editorial), border-color 140ms var(--ease-editorial), color 140ms var(--ease-editorial), transform 120ms var(--ease-editorial);
-  }
-
-  .preview-control:active {
-    transform: scale(0.98);
-  }
-
-  .panel {
-    border: 1px solid var(--border-hairline);
-    border-radius: 1rem;
-    background: rgba(58, 13, 26, 0.45);
-  }
-
-  .panel-cell {
-    border-color: var(--border-hairline);
-  }
-
   .tabular-data {
     font-variant-numeric: tabular-nums;
   }
@@ -533,14 +449,6 @@
 @media (hover: hover) and (pointer: fine) {
   .feature-row:hover svg {
     transform: translate(2px, -2px);
-  }
-
-  .preview-control:hover {
-    border-color: var(--cream-300);
-  }
-
-  .preview-control-primary:hover {
-    background: var(--cream-200);
   }
 }
 
