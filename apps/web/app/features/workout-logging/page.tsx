@@ -24,7 +24,7 @@ const rowTints = [
 export default function WorkoutLoggingPage() {
   return (
     <div className="overflow-x-hidden antialiased">
-      <section>
+      <section className="border-b-[3px] border-border-strong">
         <div className="container-editorial pb-16 pt-28 sm:pt-32 lg:pb-24 lg:pt-36">
           <div className="grid gap-14 lg:grid-cols-12 lg:items-center lg:gap-16">
             <MotionReveal className="lg:col-span-8">
