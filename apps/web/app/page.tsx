@@ -4,6 +4,7 @@ import Link from "next/link";
 import { ArrowUpRight, Trophy } from "lucide-react";
 import { PhoneMockup, HeroSessionMockup, WorkoutLoggingMockup } from "@/components/phone-mockup";
 import { FlipNumber } from "@/components/flip-number";
+import { Magnetic } from "@/components/magnetic";
 import { SiteCta } from "@/components/site-cta";
 import { flipReveal } from "@/lib/feature-motion";
 import { useGsap } from "@/lib/use-gsap";
@@ -86,7 +87,56 @@ export default function Home() {
       build(true);
     });
 
-    return () => mm.revert();
+    let pointerCleanup: (() => void) | undefined;
+
+    if (window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+      const setters = q("[data-hero-parallax]").map((element) => {
+        const el = element as HTMLElement;
+        return {
+          depth: Number(el.dataset.heroParallax) || 10,
+          x: gsap.quickTo(el, "x", { duration: 0.5, ease: "power3.out" }),
+          y: gsap.quickTo(el, "y", { duration: 0.5, ease: "power3.out" }),
+        };
+      });
+
+      const phone = q("[data-hero-parallax='14']")[0] as HTMLElement | undefined;
+      const tiltX = phone ? gsap.quickTo(phone, "rotationX", { duration: 0.6, ease: "power3.out" }) : undefined;
+      const tiltY = phone ? gsap.quickTo(phone, "rotationY", { duration: 0.6, ease: "power3.out" }) : undefined;
+
+      const onMove = (event: PointerEvent) => {
+        if (event.pointerType !== "mouse") return;
+        const rect = scope.getBoundingClientRect();
+        const nx = (event.clientX - rect.left) / rect.width - 0.5;
+        const ny = (event.clientY - rect.top) / rect.height - 0.5;
+        for (const setter of setters) {
+          setter.x(nx * setter.depth);
+          setter.y(ny * setter.depth);
+        }
+        tiltX?.(-ny * 5);
+        tiltY?.(nx * 5);
+      };
+
+      const onLeave = () => {
+        for (const setter of setters) {
+          setter.x(0);
+          setter.y(0);
+        }
+        tiltX?.(0);
+        tiltY?.(0);
+      };
+
+      scope.addEventListener("pointermove", onMove);
+      scope.addEventListener("pointerleave", onLeave);
+      pointerCleanup = () => {
+        scope.removeEventListener("pointermove", onMove);
+        scope.removeEventListener("pointerleave", onLeave);
+      };
+    }
+
+    return () => {
+      pointerCleanup?.();
+      mm.revert();
+    };
   }, []);
 
   const showcase = useGsap<HTMLElement>(({ gsap, scope }) => {
@@ -153,34 +203,44 @@ export default function Home() {
                 need to stay consistent, all in one place.
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-4">
-                <Link data-hero-cta href="#download" className="button-primary px-6 py-3 text-sm">
-                  Download FitPal Free
-                </Link>
-                <Link data-hero-cta href="/features/workout-logging" className="text-link text-sm">
-                  Explore Features
-                  <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
-                </Link>
+                <Magnetic>
+                  <Link data-hero-cta href="#download" className="button-primary px-6 py-3 text-sm">
+                    Download FitPal Free
+                  </Link>
+                </Magnetic>
+                <Magnetic strength={0.12}>
+                  <Link data-hero-cta href="/features/workout-logging" className="text-link text-sm">
+                    Explore Features
+                    <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
+                  </Link>
+                </Magnetic>
               </div>
             </div>
 
             <div className="lg:col-span-5">
-              <div className="relative mx-auto w-fit">
-                <div
-                  data-hero-plate
-                  className="absolute -left-3 -top-3 h-full w-full border-[3px] border-border-strong bg-accent-primary"
-                  aria-hidden="true"
-                />
-                <div data-hero-phone className="relative">
-                  <PhoneMockup>
-                    <HeroSessionMockup />
-                  </PhoneMockup>
+              <div className="relative mx-auto w-fit [perspective:1200px]">
+                <div data-hero-parallax="8" className="absolute -left-3 -top-3 h-full w-full">
+                  <div
+                    data-hero-plate
+                    className="h-full w-full border-[3px] border-border-strong bg-accent-primary"
+                    aria-hidden="true"
+                  />
                 </div>
-                <span
-                  data-hero-stamp
-                  className="type-label absolute -bottom-4 -right-3 rotate-[-3deg] border-[3px] border-border-strong bg-accent-highlight px-3 py-1.5 text-on-accent-highlight shadow-[3px_3px_0_var(--shadow-color)]"
-                >
-                  Free · No Ads
-                </span>
+                <div data-hero-parallax="14">
+                  <div data-hero-phone className="relative">
+                    <PhoneMockup>
+                      <HeroSessionMockup />
+                    </PhoneMockup>
+                  </div>
+                </div>
+                <div data-hero-parallax="22" className="absolute -bottom-4 -right-3">
+                  <span
+                    data-hero-stamp
+                    className="type-label block rotate-[-3deg] border-[3px] border-border-strong bg-accent-highlight px-3 py-1.5 text-on-accent-highlight shadow-[3px_3px_0_var(--shadow-color)]"
+                  >
+                    Free · No Ads
+                  </span>
+                </div>
               </div>
             </div>
           </div>
