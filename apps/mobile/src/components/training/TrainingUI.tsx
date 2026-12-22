@@ -1,6 +1,12 @@
-import type React from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
-import { AlertCircle, Inbox } from 'lucide-react-native';
+import { useState, type ReactNode } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from 'react-native';
+import { AlertCircle, ArrowLeft, Inbox } from 'lucide-react-native';
 import { Button, Heading, Surface, Text } from '../primitives';
 import { borderWidths, radii, spacing, useTheme } from '../../theme';
 
@@ -134,7 +140,48 @@ export function TrainingNotice({
   );
 }
 
-export type TrainingUi = React.ReactNode;
+/** Shared square back control used on stacked training screens. */
+export function BackButton({
+  onPress,
+  label,
+  accessibilityLabel,
+}: {
+  onPress: () => void;
+  label?: string;
+  accessibilityLabel?: string;
+}) {
+  const { colors } = useTheme();
+  const [focused, setFocused] = useState(false);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel ?? (label ? `Back to ${label}` : 'Back')}
+      onPress={onPress}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      style={({ pressed }) => [
+        styles.backButton,
+        {
+          borderColor: colors.borderStrong,
+          backgroundColor: colors.surface1,
+          alignSelf: 'flex-start',
+          width: label ? undefined : 44,
+        },
+        focused && [styles.focusRing, { outlineColor: colors.focusRing }],
+        pressed && styles.backPressed,
+      ]}
+    >
+      <ArrowLeft size={20} color={colors.textPrimary} strokeWidth={1.8} />
+      {label ? (
+        <Text variant="label" tone="secondary">
+          {label}
+        </Text>
+      ) : null}
+    </Pressable>
+  );
+}
+
+export type TrainingUi = ReactNode;
 
 const styles = StyleSheet.create({
   sectionHeading: {
@@ -160,5 +207,23 @@ const styles = StyleSheet.create({
     gap: spacing[2],
     paddingVertical: spacing[3],
     paddingHorizontal: spacing[4],
+  },
+  backButton: {
+    minHeight: 44,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[2],
+    paddingHorizontal: spacing[2],
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
+  },
+  focusRing: {
+    outlineWidth: borderWidths.control,
+    outlineOffset: 2,
+    outlineStyle: 'solid',
+  },
+  backPressed: {
+    opacity: 0.7,
   },
 });
