@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +12,7 @@ import {
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
 import { useProfileDraft, useProfileQuery } from '../../src/components/profile/useProfileData';
+import { Text } from '../../src/components/primitives';
 import { session } from '../../src/lib/session';
 import {
   draftFromProfile,
@@ -23,10 +24,11 @@ import {
   type BiologicalSex,
   type ProfileDraft,
 } from '../../src/lib/profile';
-import { brand, colors, spacing } from '../../src/theme/tokens';
+import { spacing, useTheme } from '../../src/theme';
 
 export default function PersonalProfileScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
   const queryClient = useQueryClient();
   const query = useProfileQuery();
   const { draft, setDraft, reset, dirty } = useProfileDraft(query.data, draftFromProfile);
@@ -104,7 +106,7 @@ export default function PersonalProfileScreen() {
           {success ? <FeedbackBanner message={success} tone="success" /> : null}
           {formError ? <FeedbackBanner message={formError} /> : null}
           <ProfileCard>
-            <SectionTitle title="Identity" />
+            <SectionTitle index={1} title="Identity" />
             <ProfileField
               label="Name"
               value={draft.name}
@@ -120,7 +122,7 @@ export default function PersonalProfileScreen() {
               hint="DD-MM-YYYY. Leave blank to clear."
               keyboardType="numbers-and-punctuation"
             />
-            <SectionTitle title="Biological sex" />
+            <SectionTitle index={2} title="Biological sex" />
             <View style={styles.chips}>
               {(['', 'male', 'female'] as const).map((value) => (
                 <ChoiceChip
@@ -131,9 +133,17 @@ export default function PersonalProfileScreen() {
                 />
               ))}
             </View>
-            {errors.biologicalSex ? <Text style={styles.errorText}>{errors.biologicalSex}</Text> : null}
+            {errors.biologicalSex ? (
+              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+                {errors.biologicalSex}
+              </Text>
+            ) : null}
           </ProfileCard>
-          {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
+          {dirty ? (
+            <Text variant="caption" tone="muted">
+              Unsaved changes
+            </Text>
+          ) : null}
           <View style={styles.actions}>
             <ProfileActionButton
               title="Save changes"
@@ -155,9 +165,7 @@ export default function PersonalProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.md },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.md },
-  errorText: { color: colors.error, fontSize: 12, marginBottom: spacing.sm },
-  dirty: { color: brand.cream400, fontSize: 12 },
-  actions: { gap: spacing.sm },
+  stack: { gap: spacing[4] },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2], marginBottom: spacing[3] },
+  actions: { gap: spacing[3] },
 });
