@@ -48,6 +48,17 @@ describe('welcome experience shell', () => {
     expect(layout).toContain('welcome.complete()');
   });
 
+  it('waits for reduced-motion detection and resets the finished guard per intro', () => {
+    expect(welcome).toContain('motionResolved');
+    expect(welcome).toContain('finished.current = false;');
+  });
+
+  it('keeps the replay control development-only and scoped to the welcome key', () => {
+    expect(welcome).toContain("params.replay !== '1'");
+    expect(welcome).toContain('DevSettings.reload()');
+    expect(welcome).toContain('reset()');
+  });
+
   it('adds no animation dependency and keeps preview tooling out of production', () => {
     expect(pkg).not.toContain('react-native-reanimated');
     expect(pkg).not.toContain('"gsap"');
