@@ -345,14 +345,16 @@ export default function WorkoutScreen() {
           />
         </Surface>
       ) : !activeWorkout ? (
-        <Surface>
-          <TrainingEmptyState
-            title="No active session"
-            description="Start today's workout from the dashboard or open your weekly plan."
-            actionLabel="View weekly plan"
-            onAction={() => router.push('/(tabs)/routines')}
-          />
-        </Surface>
+        <View style={styles.emptyWrap}>
+          <Surface>
+            <TrainingEmptyState
+              title="No active session"
+              description="Start today's workout from the dashboard or open your weekly plan."
+              actionLabel="View weekly plan"
+              onAction={() => router.push('/(tabs)/routines')}
+            />
+          </Surface>
+        </View>
       ) : detailQuery.isPending || projectionPending ? (
         <View style={styles.stack}>
           <TrainingSkeleton height={92} label="Loading workout progress" />
@@ -609,6 +611,11 @@ const styles = StyleSheet.create({
   },
   stack: {
     gap: spacing[4],
+  },
+  emptyWrap: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingBottom: spacing[10],
   },
   progressCard: {
     gap: spacing[3],
