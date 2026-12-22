@@ -1,53 +1,96 @@
-import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { useRouter, usePathname } from 'expo-router';
-import { Pause, Timer } from 'lucide-react-native';
-import { formatRestTimerRemaining, shouldShowRestTimerPill, useRestTimerOptional } from '../../lib/rest-timer-provider';
-import { getRestTimerHydrationUi } from '../../lib/rest-timer-ui';
-import { brand, radii, spacing } from '../../theme/tokens';
+import React from "react";
+import { Pressable, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useRouter, usePathname } from "expo-router";
+import { Pause, Timer } from "lucide-react-native";
+import {
+  formatRestTimerRemaining,
+  shouldShowRestTimerPill,
+  useRestTimerOptional,
+} from "../../lib/rest-timer-provider";
+import { getRestTimerHydrationUi } from "../../lib/rest-timer-ui";
+import {
+  borderWidths,
+  componentSizes,
+  hardShadow,
+  radii,
+  spacing,
+  useTheme,
+} from "../../theme";
+import { Text } from "../primitives";
+import { TAB_BAR_CLEARANCE } from "../navigation/FloatingTabBar";
 
 export function RestTimerPill() {
   const timer = useRestTimerOptional();
   const router = useRouter();
   const pathname = usePathname();
+  const insets = useSafeAreaInsets();
+  const { colors } = useTheme();
 
   if (!timer) return null;
   if (!getRestTimerHydrationUi(timer.hydrationStatus).pillVisible) return null;
   if (!shouldShowRestTimerPill(timer.status)) return null;
 
-  const isWorkout = pathname === '/workout' || pathname === '/(tabs)/workout';
-  const remaining = timer.status === 'complete' ? 'Done' : formatRestTimerRemaining(timer.remainingMs);
+  const isWorkout = pathname === "/workout" || pathname === "/(tabs)/workout";
+  const remaining =
+    timer.status === "complete"
+      ? "Done"
+      : formatRestTimerRemaining(timer.remainingMs);
   const label =
-    timer.status === 'complete'
-      ? 'Rest complete. Open workout timer'
-      : timer.status === 'paused'
+    timer.status === "complete"
+      ? "Rest complete. Open workout timer"
+      : timer.status === "paused"
         ? `Rest paused ${remaining}. Open workout timer`
         : `Rest timer ${remaining}. Open workout timer`;
 
+  const complete = timer.status === "complete";
+  const paused = timer.status === "paused";
+  const foreground = complete
+    ? colors.onAccentPrimary
+    : paused
+      ? colors.onAccentHighlight
+      : colors.textPrimary;
+  const background = complete
+    ? colors.accentPrimary
+    : paused
+      ? colors.accentHighlight
+      : colors.surface1;
+
   return (
-    <View pointerEvents="box-none" style={styles.wrapper}>
+    <View
+      pointerEvents="box-none"
+      style={[
+        styles.wrapper,
+        { right: spacing[4], bottom: insets.bottom + TAB_BAR_CLEARANCE },
+      ]}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={label}
         onPress={() => {
-          if (!isWorkout) router.navigate('/(tabs)/workout');
+          if (!isWorkout) router.navigate("/(tabs)/workout");
         }}
         style={({ pressed }) => [
           styles.pill,
-          timer.status === 'complete' && styles.pillComplete,
-          timer.status === 'paused' && styles.pillPaused,
+          {
+            backgroundColor: background,
+            borderColor: colors.borderStrong,
+          },
+          hardShadow("sm", colors.shadow),
           pressed && styles.pressed,
         ]}
       >
-        {timer.status === 'paused' ? (
-          <Pause size={14} color={brand.cream100} strokeWidth={2} />
+        {paused ? (
+          <Pause size={14} color={foreground} strokeWidth={2} />
         ) : (
-          <Timer size={14} color={timer.status === 'complete' ? brand.wine950 : brand.cream100} strokeWidth={2} />
+          <Timer size={14} color={foreground} strokeWidth={2} />
         )}
-        <Text style={[styles.text, timer.status === 'complete' && styles.textComplete]}>
-          {timer.status === 'paused' ? 'Paused' : timer.status === 'complete' ? 'Rest' : 'Rest'}
+        <Text variant="label" style={{ color: foreground }}>
+          {paused ? "Paused" : "Rest"}
         </Text>
-        <Text style={[styles.time, timer.status === 'complete' && styles.textComplete]}>{remaining}</Text>
+        <Text variant="label" style={[styles.time, { color: foreground }]}>
+          {remaining}
+        </Text>
       </Pressable>
     </View>
   );
@@ -55,50 +98,23 @@ export function RestTimerPill() {
 
 const styles = StyleSheet.create({
   wrapper: {
-    position: 'absolute',
-    right: spacing.lg,
-    bottom: 112,
-    alignItems: 'flex-end',
+    position: "absolute",
+    alignItems: "flex-end",
   },
   pill: {
-    minHeight: 40,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: radii.pill,
-    backgroundColor: 'rgba(42, 8, 18, 0.94)',
-    borderWidth: 1,
-    borderColor: brand.hairlineStrong,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    shadowColor: '#000',
-    shadowOpacity: 0.24,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 6,
-  },
-  pillPaused: {
-    borderColor: 'rgba(247,240,228,0.28)',
-  },
-  pillComplete: {
-    backgroundColor: brand.cream100,
-    borderColor: brand.cream100,
+    minHeight: componentSizes.touchTarget,
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[2],
+    borderRadius: radii.none,
+    borderWidth: borderWidths.control,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing[2],
   },
   pressed: {
-    opacity: 0.84,
-  },
-  text: {
-    color: brand.cream300,
-    fontSize: 12,
-    fontWeight: '600',
+    transform: [{ translateX: 2 }, { translateY: 2 }],
   },
   time: {
-    color: brand.cream100,
-    fontSize: 13,
-    fontWeight: '700',
-    fontVariant: ['tabular-nums'],
-  },
-  textComplete: {
-    color: brand.wine950,
+    fontVariant: ["tabular-nums"],
   },
 });
