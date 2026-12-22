@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Check } from 'lucide-react-native';
+import { Check } from 'lucide-react-native';
 import {
   BuilderNameField,
   ExerciseEntry,
@@ -10,6 +10,7 @@ import {
 } from '../src/components/routines/RoutinesUI';
 import { Badge, Button, Heading, Screen, Surface, Text } from '../src/components/primitives';
 import {
+  BackButton,
   TrainingErrorState,
   TrainingNotice,
   TrainingSkeleton,
@@ -286,14 +287,12 @@ export default function WeeklyPlanBuilderScreen() {
       contentContainerStyle={styles.scrollContent}
       scrollViewProps={{ keyboardDismissMode: 'on-drag' }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={step === 1 ? 'Back' : 'Previous step'}
-        onPress={goBack}
-        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-      >
-        <ArrowLeft size={20} color={colors.textPrimary} strokeWidth={1.8} />
-      </Pressable>
+      <View style={styles.backRow}>
+        <BackButton
+          accessibilityLabel={step === 1 ? 'Back' : 'Previous step'}
+          onPress={goBack}
+        />
+      </View>
 
       {planQuery.isPending ? (
         <View style={styles.stack}>
@@ -568,7 +567,7 @@ export default function WeeklyPlanBuilderScreen() {
                   <Text
                     accessibilityLiveRegion="polite"
                     variant="bodySmall"
-                    style={{ color: colors.accentSecondary }}
+                    style={{ color: colors.stateDangerText }}
                   >
                     {formError}
                   </Text>
@@ -600,7 +599,7 @@ export default function WeeklyPlanBuilderScreen() {
             <Text
               accessibilityLiveRegion="polite"
               variant="bodySmall"
-              style={[styles.stepError, { color: colors.accentSecondary }]}
+              style={[styles.stepError, { color: colors.stateDangerText }]}
             >
               {formError}
             </Text>
@@ -615,14 +614,9 @@ const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
   },
-  back: {
-    alignSelf: 'flex-start',
+  backRow: {
     marginTop: spacing[4],
     marginBottom: spacing[4],
-    width: componentSizes.touchTarget,
-    height: componentSizes.touchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   pressed: {
     opacity: 0.7,
