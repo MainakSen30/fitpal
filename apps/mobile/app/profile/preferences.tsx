@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,6 +12,7 @@ import {
   SectionTitle,
 } from "../../src/components/profile/ProfileUI";
 import { AppearanceControl } from "../../src/components/settings/AppearanceControl";
+import { Text } from "../../src/components/primitives";
 import {
   useProfileDraft,
   useProfileQuery,
@@ -27,7 +28,7 @@ import {
 import { dashboardKeys } from "../../src/lib/dashboard";
 import { logbookKeys } from "../../src/lib/logbook";
 import { deviceTimezone, weeklyPlanKeys } from "../../src/lib/weekly-plan";
-import { brand, spacing } from "../../src/theme/tokens";
+import { spacing } from "../../src/theme";
 
 type PreferencesDraft = { unitSystem: UnitSystem; timezone: string };
 
@@ -138,7 +139,7 @@ export default function PreferencesProfileScreen() {
           {success ? <FeedbackBanner message={success} tone="success" /> : null}
           {formError ? <FeedbackBanner message={formError} /> : null}
           <ProfileCard>
-            <SectionTitle title="Weight units" />
+            <SectionTitle index={1} title="Weight units" />
             <View style={styles.chips}>
               <ChoiceChip
                 label="Metric · kg"
@@ -151,13 +152,13 @@ export default function PreferencesProfileScreen() {
                 onPress={() => change({ unitSystem: "imperial" })}
               />
             </View>
-            <Text style={styles.note}>
+            <Text variant="caption" tone="muted">
               Body weights are stored in kilograms and converted for display.
             </Text>
           </ProfileCard>
 
           <ProfileCard>
-            <SectionTitle title="Timezone" />
+            <SectionTitle index={2} title="Timezone" />
             <ProfileField
               label="IANA timezone"
               value={draft.timezone}
@@ -171,12 +172,16 @@ export default function PreferencesProfileScreen() {
               onPress={() => change({ timezone: deviceTimezone() })}
               disabled={saving}
             />
-            <Text
-              style={styles.note}
-            >{`Device reports ${deviceTimezone()}.`}</Text>
+            <Text variant="caption" tone="muted" style={styles.deviceNote}>
+              {`Device reports ${deviceTimezone()}.`}
+            </Text>
           </ProfileCard>
 
-          {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
+          {dirty ? (
+            <Text variant="caption" tone="muted">
+              Unsaved changes
+            </Text>
+          ) : null}
           <View style={styles.actions}>
             <ProfileActionButton
               title="Save changes"
@@ -198,14 +203,13 @@ export default function PreferencesProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.md },
+  stack: { gap: spacing[4] },
   chips: {
     flexDirection: "row",
     flexWrap: "wrap",
-    gap: spacing.sm,
-    marginBottom: spacing.sm,
+    gap: spacing[2],
+    marginBottom: spacing[2],
   },
-  note: { color: brand.cream400, fontSize: 12, lineHeight: 18 },
-  dirty: { color: brand.cream400, fontSize: 12 },
-  actions: { gap: spacing.sm },
+  actions: { gap: spacing[3] },
+  deviceNote: { marginTop: spacing[2] },
 });
