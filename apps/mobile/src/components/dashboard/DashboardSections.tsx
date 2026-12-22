@@ -1,5 +1,8 @@
-import { StyleSheet, Text, View } from 'react-native';
-import { brand, spacing } from '../../theme/tokens';
+import type React from 'react';
+import { StyleSheet, View } from 'react-native';
+import { Play } from 'lucide-react-native';
+import { Button, Divider, Heading, Metric, Surface, Text } from '../primitives';
+import { borderWidths, radii, spacing, useTheme } from '../../theme';
 import {
   formatDuration,
   formatWorkoutDate,
@@ -14,14 +17,7 @@ import {
   type WeeklyPlanDay,
   type WeeklyPlanResponse,
 } from '../../lib/weekly-plan';
-import {
-  DashboardActionButton,
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSectionHeader,
-  DashboardSkeleton,
-} from './DashboardUI';
+import { SectionHeading, TrainingEmptyState, TrainingErrorState, TrainingSkeleton } from '../training/TrainingUI';
 
 type SectionProps = {
   isPending: boolean;
@@ -31,14 +27,65 @@ type SectionProps = {
 };
 
 function NextWorkoutLine({ next }: { next: WeeklyPlanDay | null }) {
+  const { colors } = useTheme();
   if (!next?.routine) return null;
   return (
-    <View style={styles.nextRow}>
-      <Text style={styles.nextLabel}>Next</Text>
-      <Text style={styles.nextValue}>
+    <View style={[styles.nextRow, { borderTopColor: colors.divider }]}>
+      <Text variant="label" tone="muted">
+        Next
+      </Text>
+      <Text variant="bodySmall" tone="secondary" style={styles.nextValue}>
         {weekdayLabel(next.weekday, true)} · {next.routine.name}
       </Text>
     </View>
+  );
+}
+
+function Hero({
+  eyebrow,
+  title,
+  description,
+  tone = 'primary',
+  children,
+}: {
+  eyebrow: string;
+  title: string;
+  description: string;
+  tone?: 'primary' | 'highlight' | 'quiet';
+  children?: React.ReactNode;
+}) {
+  const { colors } = useTheme();
+  const background =
+    tone === 'primary'
+      ? colors.accentPrimary
+      : tone === 'highlight'
+        ? colors.accentHighlight
+        : colors.surface2;
+  const foreground = tone === 'quiet' ? colors.textPrimary : colors.onAccentPrimary;
+
+  return (
+    <Surface padded={false} shadow="lg">
+      <View
+        style={[
+          styles.heroBanner,
+          {
+            backgroundColor: background,
+            borderBottomColor: colors.borderStrong,
+          },
+        ]}
+      >
+        <Text variant="label" style={{ color: foreground }}>
+          {eyebrow}
+        </Text>
+        <Heading variant="headline" style={[styles.heroTitle, { color: foreground }]}>
+          {title}
+        </Heading>
+        <Text variant="body" style={{ color: foreground }}>
+          {description}
+        </Text>
+      </View>
+      {children ? <View style={styles.heroBody}>{children}</View> : null}
+    </Surface>
   );
 }
 
@@ -63,54 +110,55 @@ export function TodayScheduleCard({
   const active = activeWorkout ?? schedule?.activeWorkout ?? null;
   if (active) {
     return (
-      <DashboardCard style={styles.hero}>
-        <Text style={styles.eyebrow}>Session in progress</Text>
-        <Text style={styles.heroTitle}>{active.name ?? 'Workout in progress'}</Text>
-        <Text style={styles.heroDescription}>Pick up where you left off and keep logging sets.</Text>
-        <View style={styles.heroActions}>
-          <DashboardActionButton title="Resume workout" onPress={onResume} />
-          <DashboardActionButton title="View weekly plan" onPress={onBuildPlan} variant="secondary" />
-        </View>
-      </DashboardCard>
+      <Hero
+        eyebrow="Session in progress"
+        title={active.name ?? 'Workout in progress'}
+        description="Pick up where you left off and keep logging sets."
+      >
+        <Button
+          title="Resume workout"
+          onPress={onResume}
+          fullWidth
+          icon={<Play size={18} color="currentColor" strokeWidth={2} />}
+        />
+        <Button title="View weekly plan" variant="secondary" onPress={onBuildPlan} fullWidth />
+      </Hero>
     );
   }
 
-  if (state.isPending) return <DashboardSkeleton height={196} />;
+  if (state.isPending) return <TrainingSkeleton height={220} label="Loading today's session" />;
   if (state.isError && !planResponse) {
     return (
-      <DashboardCard>
-        <DashboardErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
-      </DashboardCard>
+      <Surface>
+        <TrainingErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
+      </Surface>
     );
   }
 
   if (!planResponse?.plan || !schedule) {
     return (
-      <DashboardCard style={styles.hero}>
-        <Text style={styles.eyebrow}>Weekly plan</Text>
-        <Text style={styles.heroTitle}>Plan your training week</Text>
-        <Text style={styles.heroDescription}>
-          Choose your workout days, set the rest, and build each session before the week starts.
-        </Text>
-        <View style={styles.heroActions}>
-          <DashboardActionButton title="Build weekly plan" onPress={onBuildPlan} />
-        </View>
-      </DashboardCard>
+      <Hero
+        eyebrow="Weekly plan"
+        title="Plan your training week"
+        description="Choose your workout days, set the rest, and build each session before the week starts."
+      >
+        <Button title="Build weekly plan" onPress={onBuildPlan} fullWidth />
+      </Hero>
     );
   }
 
   const routine = schedule.today.routine;
   if (!routine) {
     return (
-      <DashboardCard style={styles.hero}>
-        <Text style={styles.eyebrow}>Rest day</Text>
-        <Text style={styles.heroTitle}>Recovery is part of the plan</Text>
-        <Text style={styles.heroDescription}>No workout is scheduled today. Come back for the next session.</Text>
+      <Hero
+        eyebrow="Rest day"
+        tone="highlight"
+        title="Recovery is part of the plan"
+        description="No workout is scheduled today. Come back for the next session."
+      >
         <NextWorkoutLine next={schedule.nextWorkout} />
-        <View style={styles.heroActions}>
-          <DashboardActionButton title="View weekly plan" onPress={onBuildPlan} variant="secondary" />
-        </View>
-      </DashboardCard>
+        <Button title="View weekly plan" variant="secondary" onPress={onBuildPlan} fullWidth />
+      </Hero>
     );
   }
 
@@ -118,33 +166,33 @@ export function TodayScheduleCard({
 
   if (schedule.completedToday) {
     return (
-      <DashboardCard style={styles.hero}>
-        <Text style={styles.eyebrow}>Completed today</Text>
-        <Text style={styles.heroTitle}>{routine.name}</Text>
-        <Text style={styles.heroDescription}>{detail}. Today&apos;s session is done.</Text>
+      <Hero
+        eyebrow="Completed today"
+        tone="quiet"
+        title={routine.name}
+        description={`${detail}. Today's session is done.`}
+      >
         <NextWorkoutLine next={schedule.nextWorkout} />
-        <View style={styles.heroActions}>
-          <DashboardActionButton title="View weekly plan" onPress={onBuildPlan} variant="secondary" />
-        </View>
-      </DashboardCard>
+        <Button title="View weekly plan" variant="secondary" onPress={onBuildPlan} fullWidth />
+      </Hero>
     );
   }
 
   return (
-    <DashboardCard style={styles.hero}>
-      <Text style={styles.eyebrow}>Today · {weekdayLabel(schedule.today.weekday, true)}</Text>
-      <Text style={styles.heroTitle}>{routine.name}</Text>
-      <Text style={styles.heroDescription}>{detail}</Text>
-      <View style={styles.heroActions}>
-        <DashboardActionButton
-          title="Start workout"
-          onPress={() => onStart(routine.id)}
-          loading={starting}
-          disabled={starting}
-        />
-        <DashboardActionButton title="View weekly plan" onPress={onBuildPlan} variant="secondary" />
-      </View>
-    </DashboardCard>
+    <Hero
+      eyebrow={`Today · ${weekdayLabel(schedule.today.weekday, true)}`}
+      title={routine.name}
+      description={detail}
+    >
+      <Button
+        title="Start workout"
+        onPress={() => onStart(routine.id)}
+        loading={starting}
+        disabled={starting}
+        fullWidth
+      />
+      <Button title="View weekly plan" variant="secondary" onPress={onBuildPlan} fullWidth />
+    </Hero>
   );
 }
 
@@ -156,34 +204,50 @@ export function WeeklyActivityCard({
   progress: WeeklyProgress | undefined;
   days: ActivityDay[];
 }) {
-  if (state.isPending) return <DashboardSkeleton height={168} />;
+  const { colors } = useTheme();
+  if (state.isPending) return <TrainingSkeleton height={180} label="Loading weekly activity" />;
   if (state.isError && !progress) {
     return (
-      <DashboardCard>
-        <DashboardErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
-      </DashboardCard>
+      <Surface>
+        <TrainingErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
+      </Surface>
     );
   }
   if (!progress) return null;
 
   return (
-    <DashboardCard>
+    <Surface style={styles.card}>
       <View style={styles.weekHeader}>
-        <Text style={styles.cardTitle}>This week</Text>
-        <Text style={styles.weekCount}>{progress.current.activeDays} / 7 days</Text>
+        <Heading variant="subtitle">This week</Heading>
+        <Text variant="label" tone="muted">
+          {progress.current.activeDays} / 7 days
+        </Text>
       </View>
       <View style={styles.weekRow}>
         {days.map((day) => (
           <View key={day.key} style={styles.dayColumn}>
-            <Text style={[styles.dayLabel, day.isToday && styles.dayLabelToday]}>{day.label}</Text>
-            <View style={[styles.dayDot, day.completed && styles.dayDotDone, day.isToday && styles.dayDotToday]} />
+            <Text variant="caption" tone={day.isToday ? 'primary' : 'muted'}>
+              {day.label}
+            </Text>
+            <View
+              accessibilityLabel={`${day.label}: ${day.completed ? 'trained' : 'no workout'}${day.isToday ? ', today' : ''}`}
+              style={[
+                styles.dayCell,
+                {
+                  backgroundColor: day.completed ? colors.accentPrimary : colors.surface2,
+                  borderColor: day.isToday ? colors.borderStrong : colors.borderSubtle,
+                },
+              ]}
+            />
           </View>
         ))}
       </View>
-      <View style={styles.weekFooter}>
-        <Text style={styles.weekFooterText}>{progress.current.completedWorkouts} completed workouts</Text>
-      </View>
-    </DashboardCard>
+      <Divider />
+      <Text variant="bodySmall" tone="secondary">
+        {progress.current.completedWorkouts} completed workout
+        {progress.current.completedWorkouts === 1 ? '' : 's'}
+      </Text>
+    </Surface>
   );
 }
 
@@ -195,46 +259,49 @@ export function ProgressOverview({
   progress: WeeklyProgress | undefined;
   onPlan: () => void;
 }) {
-  if (state.isPending) return <DashboardSkeleton height={104} />;
+  if (state.isPending) return <TrainingSkeleton height={120} label="Loading progress" />;
   if (state.isError && !progress) {
     return (
-      <DashboardCard>
-        <DashboardErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
-      </DashboardCard>
+      <Surface>
+        <TrainingErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
+      </Surface>
     );
   }
   if (!progress) return null;
 
   if (progress.current.completedWorkouts === 0 && progress.previous.completedWorkouts === 0) {
     return (
-      <DashboardCard>
-        <DashboardEmptyState
+      <Surface>
+        <TrainingEmptyState
           title="No completed workouts yet"
           description="Finish a scheduled session and your totals will appear here."
           actionLabel="Plan your week"
           onAction={onPlan}
         />
-      </DashboardCard>
+      </Surface>
     );
   }
 
-  const stats = [
-    { label: 'Completed', value: String(progress.current.completedWorkouts) },
-    { label: 'Training days', value: String(progress.current.activeDays) },
-    { label: 'Sets', value: String(progress.current.totalSets) },
-  ];
+  const change = progress.comparison.workoutsChange;
+  const comparison =
+    change > 0
+      ? `${change} more than last week`
+      : change < 0
+        ? `${Math.abs(change)} fewer than last week`
+        : 'Same as last week';
 
   return (
-    <DashboardCard>
+    <Surface style={styles.card}>
       <View style={styles.statsRow}>
-        {stats.map((stat) => (
-          <View key={stat.label} style={styles.stat}>
-            <Text style={styles.statValue}>{stat.value}</Text>
-            <Text style={styles.statLabel}>{stat.label}</Text>
-          </View>
-        ))}
+        <Metric label="Completed" value={String(progress.current.completedWorkouts)} />
+        <Metric label="Training days" value={String(progress.current.activeDays)} />
+        <Metric label="Sets" value={String(progress.current.totalSets)} />
       </View>
-    </DashboardCard>
+      <Divider />
+      <Text variant="bodySmall" tone="muted">
+        {comparison}
+      </Text>
+    </Surface>
   );
 }
 
@@ -251,180 +318,118 @@ export function RecentWorkouts({
   onPlan: () => void;
 }) {
   return (
-    <View>
-      <DashboardSectionHeader title="Recent workouts" actionLabel="See all" onAction={onViewAll} />
+    <View style={styles.recent}>
+      <SectionHeading title="Recent workouts" actionLabel="See all" onAction={onViewAll} />
       {state.isPending ? (
-        <DashboardSkeleton height={104} />
+        <TrainingSkeleton height={120} label="Loading recent workouts" />
       ) : state.isError && workouts.length === 0 ? (
-        <DashboardCard>
-          <DashboardErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
-        </DashboardCard>
+        <Surface>
+          <TrainingErrorState message={state.errorMessage ?? 'Try again.'} onRetry={state.onRetry} />
+        </Surface>
       ) : workouts.length === 0 ? (
-        <DashboardCard>
-          <DashboardEmptyState
+        <Surface>
+          <TrainingEmptyState
             title="Your history starts here"
             description="Completed sessions will show up with their date and duration."
             actionLabel="Plan your week"
             onAction={onPlan}
           />
-        </DashboardCard>
+        </Surface>
       ) : (
-        <DashboardCard style={styles.listCard}>
+        <Surface padded={false} style={styles.listCard}>
           {workouts.map((workout, index) => (
-            <View key={workout.id} style={[styles.row, index > 0 && styles.rowDivider]}>
-              <View style={styles.rowText}>
-                <Text style={styles.rowTitle}>{workout.name ?? 'Workout'}</Text>
-                <Text style={styles.rowMeta}>
-                  {formatWorkoutDate(workout.completedAt ?? workout.startedAt, timezone)} ·{' '}
-                  {formatDuration(workout.startedAt, workout.completedAt) ?? '—'}
+            <View key={workout.id}>
+              {index > 0 ? <Divider /> : null}
+              <View style={styles.row}>
+                <Text variant="label" tone="muted" style={styles.rowIndex}>
+                  {String(index + 1).padStart(2, '0')}
                 </Text>
+                <View style={styles.rowText}>
+                  <Text variant="item">{workout.name ?? 'Workout'}</Text>
+                  <Text variant="caption" tone="muted">
+                    {formatWorkoutDate(workout.completedAt ?? workout.startedAt, timezone)} ·{' '}
+                    {formatDuration(workout.startedAt, workout.completedAt) ?? '—'}
+                  </Text>
+                </View>
               </View>
             </View>
           ))}
-        </DashboardCard>
+        </Surface>
       )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  hero: {
-    backgroundColor: brand.wine950,
-  },
-  eyebrow: {
-    color: brand.clay,
-    fontSize: 13,
-    fontWeight: '500',
+  heroBanner: {
+    padding: spacing[5],
+    gap: spacing[2],
+    borderBottomWidth: borderWidths.card,
   },
   heroTitle: {
-    color: brand.cream100,
-    fontSize: 22,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-    marginTop: 12,
+    marginTop: spacing[1],
   },
-  heroDescription: {
-    color: brand.cream300,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: 8,
-  },
-  heroActions: {
-    gap: 12,
-    marginTop: 24,
+  heroBody: {
+    padding: spacing[4],
+    gap: spacing[3],
   },
   nextRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    marginTop: spacing.lg,
-    paddingTop: spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
-  },
-  nextLabel: {
-    color: brand.cream400,
-    fontSize: 12,
+    gap: spacing[2],
+    paddingTop: spacing[3],
+    borderTopWidth: borderWidths.hairline,
   },
   nextValue: {
     flex: 1,
-    color: brand.cream200,
-    fontSize: 13,
   },
-  cardTitle: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '600',
+  card: {
+    gap: spacing[4],
   },
   weekHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  weekCount: {
-    color: brand.cream300,
-    fontSize: 13,
-    fontVariant: ['tabular-nums'],
+    gap: spacing[3],
   },
   weekRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginTop: 24,
+    gap: spacing[1],
   },
   dayColumn: {
+    flex: 1,
     alignItems: 'center',
-    gap: 12,
+    gap: spacing[1],
   },
-  dayLabel: {
-    color: brand.cream400,
-    fontSize: 12,
-  },
-  dayLabelToday: {
-    color: brand.cream100,
-  },
-  dayDot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 1,
-    borderColor: brand.hairlineStrong,
-  },
-  dayDotDone: {
-    backgroundColor: brand.clay,
-    borderColor: brand.clay,
-  },
-  dayDotToday: {
-    borderColor: brand.cream200,
-  },
-  weekFooter: {
-    marginTop: 24,
-    paddingTop: 16,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
-  },
-  weekFooterText: {
-    color: brand.cream400,
-    fontSize: 13,
+  dayCell: {
+    width: '100%',
+    aspectRatio: 1,
+    borderWidth: borderWidths.chip,
+    borderRadius: radii.data,
   },
   statsRow: {
     flexDirection: 'row',
+    gap: spacing[4],
   },
-  stat: {
-    flex: 1,
-  },
-  statValue: {
-    color: brand.cream100,
-    fontSize: 24,
-    fontWeight: '500',
-    fontVariant: ['tabular-nums'],
-  },
-  statLabel: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginTop: 4,
+  recent: {
+    gap: spacing[3],
   },
   listCard: {
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+    paddingVertical: spacing[1],
   },
   row: {
-    paddingVertical: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[3],
+    minHeight: 60,
   },
-  rowDivider: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
+  rowIndex: {
+    width: 24,
   },
   rowText: {
     flex: 1,
-  },
-  rowTitle: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  rowMeta: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginTop: 4,
+    gap: spacing[1],
   },
 });
