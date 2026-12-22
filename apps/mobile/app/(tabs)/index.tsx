@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
+import { UserRound } from 'lucide-react-native';
 import {
   buildWeekActivity,
   dashboardErrorMessage,
@@ -22,14 +22,16 @@ import {
   weeklyPlanKeys,
 } from '../../src/lib/weekly-plan';
 import { useSessionSnapshot } from '../../src/lib/session';
-import { brand, spacing } from '../../src/theme/tokens';
-import { DashboardHeader, DashboardSectionHeader } from '../../src/components/dashboard/DashboardUI';
+import { useConnectivity } from '../../src/lib/connectivity';
+import { Heading, Screen, Text } from '../../src/components/primitives';
 import {
   ProgressOverview,
   RecentWorkouts,
   TodayScheduleCard,
   WeeklyActivityCard,
 } from '../../src/components/dashboard/DashboardSections';
+import { TrainingNotice } from '../../src/components/training/TrainingUI';
+import { borderWidths, radii, spacing, useTheme } from '../../src/theme';
 
 type SectionQuery = { isError: boolean; data: unknown; error: unknown };
 
@@ -39,6 +41,8 @@ const failureMessage = (query: SectionQuery) => (query.isError ? dashboardErrorM
 export default function HomeScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { colors } = useTheme();
+  const connectivity = useConnectivity();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id;
   const enabled = sessionState.status === 'authenticated' && Boolean(userId);
@@ -120,111 +124,154 @@ export default function HomeScreen() {
   const openPlan = () => router.push('/(tabs)/routines');
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
+    <Screen
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        refreshControl: (
           <RefreshControl
             refreshing={workoutsQuery.isFetching || weeklyQuery.isFetching || planQuery.isFetching}
             onRefresh={() => void refresh()}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
-      >
-        <DashboardHeader
-          greeting={greeting}
-          name={firstName(sessionState.user?.name)}
-          onProfile={() => router.push('/(tabs)/profile')}
+        ),
+      }}
+    >
+      <View style={styles.header}>
+        <View style={styles.headerText}>
+          <Text variant="label" tone="muted">
+            {greeting}
+          </Text>
+          <Heading variant="display" numberOfLines={1} adjustsFontSizeToFit>
+            {firstName(sessionState.user?.name) ?? 'Trainee'}
+          </Heading>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open profile"
+          hitSlop={8}
+          onPress={() => router.push('/(tabs)/profile')}
+          style={({ pressed }) => [
+            styles.avatar,
+            { borderColor: colors.borderStrong, backgroundColor: colors.surface1 },
+            pressed && styles.pressed,
+          ]}
+        >
+          <UserRound size={20} color={colors.textPrimary} strokeWidth={1.8} />
+        </Pressable>
+      </View>
+
+      {connectivity === 'offline' ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="info"
+            title="Offline"
+            message="Showing saved data. Starting or finishing a session needs a connection."
+          />
+        </View>
+      ) : null}
+
+      {staleRefreshFailed ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="danger"
+            title="Refresh failed"
+            message="Showing the last loaded training data."
+            actionLabel="Try again"
+            onAction={() => void refresh()}
+          />
+        </View>
+      ) : null}
+
+      <View style={styles.section}>
+        <TodayScheduleCard
+          planResponse={planResponse}
+          schedule={schedule}
+          activeWorkout={activeWorkout}
+          starting={startMutation.isPending}
+          isPending={planQuery.isPending}
+          isError={hasFailed(planQuery)}
+          errorMessage={failureMessage(planQuery)}
+          onRetry={() => void planQuery.refetch()}
+          onStart={(routineId) => startMutation.mutate(routineId)}
+          onResume={() => router.push('/(tabs)/workout')}
+          onBuildPlan={openPlan}
         />
+      </View>
 
-        {staleRefreshFailed ? (
-          <Pressable accessibilityRole="button" onPress={() => void refresh()} style={styles.refreshNotice}>
-            <Text style={styles.refreshNoticeText}>Refresh failed. Try again</Text>
-          </Pressable>
-        ) : null}
+      <View style={styles.section}>
+        <WeeklyActivityCard
+          progress={progress}
+          days={days}
+          isPending={weeklyQuery.isPending}
+          isError={hasFailed(weeklyQuery)}
+          errorMessage={failureMessage(weeklyQuery)}
+          onRetry={() => void weeklyQuery.refetch()}
+        />
+      </View>
 
-        <View style={styles.section}>
-          <TodayScheduleCard
-            planResponse={planResponse}
-            schedule={schedule}
-            activeWorkout={activeWorkout}
-            starting={startMutation.isPending}
-            isPending={planQuery.isPending}
-            isError={hasFailed(planQuery)}
-            errorMessage={failureMessage(planQuery)}
-            onRetry={() => void planQuery.refetch()}
-            onStart={(routineId) => startMutation.mutate(routineId)}
-            onResume={() => router.push('/(tabs)/workout')}
-            onBuildPlan={openPlan}
-          />
-        </View>
+      <View style={styles.section}>
+        <ProgressOverview
+          progress={progress}
+          isPending={weeklyQuery.isPending}
+          isError={hasFailed(weeklyQuery)}
+          errorMessage={failureMessage(weeklyQuery)}
+          onRetry={() => void weeklyQuery.refetch()}
+          onPlan={openPlan}
+        />
+      </View>
 
-        <View style={styles.section}>
-          <WeeklyActivityCard
-            progress={progress}
-            days={days}
-            isPending={weeklyQuery.isPending}
-            isError={hasFailed(weeklyQuery)}
-            errorMessage={failureMessage(weeklyQuery)}
-            onRetry={() => void weeklyQuery.refetch()}
-          />
-        </View>
+      <View style={styles.section}>
+        <RecentWorkouts
+          workouts={recentWorkouts}
+          timezone={displayTimezone}
+          onViewAll={() => router.push('/(tabs)/logbook')}
+          onPlan={openPlan}
+          isPending={workoutsQuery.isPending}
+          isError={hasFailed(workoutsQuery)}
+          errorMessage={failureMessage(workoutsQuery)}
+          onRetry={() => void workoutsQuery.refetch()}
+        />
+      </View>
 
-        <View style={styles.section}>
-          <DashboardSectionHeader title="Progress" />
-          <ProgressOverview
-            progress={progress}
-            isPending={weeklyQuery.isPending}
-            isError={hasFailed(weeklyQuery)}
-            errorMessage={failureMessage(weeklyQuery)}
-            onRetry={() => void weeklyQuery.refetch()}
-            onPlan={openPlan}
-          />
-        </View>
-
-        <View style={styles.section}>
-          <RecentWorkouts
-            workouts={recentWorkouts}
-            timezone={displayTimezone}
-            onViewAll={() => router.push('/(tabs)/logbook')}
-            onPlan={openPlan}
-            isPending={workoutsQuery.isPending}
-            isError={hasFailed(workoutsQuery)}
-            errorMessage={failureMessage(workoutsQuery)}
-            onRetry={() => void workoutsQuery.refetch()}
-          />
-        </View>
-
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
-  refreshNotice: {
-    marginBottom: spacing.md,
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[4],
+    marginTop: spacing[4],
+    marginBottom: spacing[6],
   },
-  refreshNoticeText: {
-    color: brand.clay,
-    fontSize: 13,
+  headerText: {
+    flex: 1,
+    gap: spacing[1],
+  },
+  avatar: {
+    width: 48,
+    height: 48,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pressed: {
+    opacity: 0.7,
+  },
+  notice: {
+    marginBottom: spacing[4],
   },
   section: {
-    marginBottom: spacing.xl,
+    marginBottom: spacing[6],
   },
   bottomSpacer: {
     height: 120,
