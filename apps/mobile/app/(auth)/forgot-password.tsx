@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react';
-import { StyleSheet } from 'react-native';
-import { router } from 'expo-router';
-import { Mail } from 'lucide-react-native';
+import { useRef, useState } from "react";
+import { StyleSheet } from "react-native";
+import { router } from "expo-router";
+import { Mail } from "lucide-react-native";
 import {
   AuthBrand,
   AuthButton,
@@ -9,16 +9,17 @@ import {
   AuthHeading,
   AuthScreen,
   AuthTextButton,
-} from '../../src/components/auth/AuthUI';
-import { ScreenEntrance } from '../../src/components/ui/ScreenEntrance';
-import { publicApi } from '../../src/lib/api';
-import { createRecoveryPost, sendRecoveryCode } from '../../src/lib/recovery';
-import { authColors, spacing } from '../../src/theme/tokens';
+} from "../../src/components/auth/AuthUI";
+import { ScreenEntrance } from "../../src/components/ui/ScreenEntrance";
+import { publicApi } from "../../src/lib/api";
+import { createRecoveryPost, sendRecoveryCode } from "../../src/lib/recovery";
+import { spacing, useTheme } from "../../src/theme";
 
 const recoveryPost = createRecoveryPost(publicApi);
 
 export default function ForgotPasswordScreen() {
-  const [identifier, setIdentifier] = useState('');
+  const { colors } = useTheme();
+  const [identifier, setIdentifier] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sendingRef = useRef(false);
@@ -27,7 +28,7 @@ export default function ForgotPasswordScreen() {
     if (sendingRef.current) return;
     const value = identifier.trim();
     if (!value) {
-      setError('Enter your email or phone number.');
+      setError("Enter your email or phone number.");
       return;
     }
     sendingRef.current = true;
@@ -35,9 +36,9 @@ export default function ForgotPasswordScreen() {
     setError(null);
     try {
       const result = await sendRecoveryCode(value, recoveryPost);
-      if (result.kind === 'sent') {
+      if (result.kind === "sent") {
         router.push({
-          pathname: '/(auth)/verify-recovery',
+          pathname: "/(auth)/verify-recovery",
           params: { identifier: value },
         });
         return;
@@ -68,7 +69,9 @@ export default function ForgotPasswordScreen() {
             setError(null);
           }}
           placeholder="you@example.com or +14155550123"
-          leftAccessory={<Mail size={18} color={authColors.muted} strokeWidth={1.6} />}
+          leftAccessory={
+            <Mail size={18} color={colors.textMuted} strokeWidth={1.6} />
+          }
           autoCapitalize="none"
           keyboardType="email-address"
           returnKeyType="done"
@@ -77,7 +80,7 @@ export default function ForgotPasswordScreen() {
         />
 
         <AuthButton
-          title={sending ? 'Sending code' : 'Send code'}
+          title={sending ? "Sending code" : "Send code"}
           loading={sending}
           disabled={sending}
           onPress={onSubmit}
@@ -92,6 +95,6 @@ export default function ForgotPasswordScreen() {
 
 const styles = StyleSheet.create({
   cta: {
-    marginTop: spacing.md,
+    marginTop: spacing[4],
   },
 });
