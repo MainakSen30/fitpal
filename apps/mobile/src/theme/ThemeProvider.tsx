@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   createContext,
   useCallback,
@@ -8,8 +8,8 @@ import {
   useRef,
   useState,
   type ReactNode,
-} from 'react';
-import { useColorScheme } from 'react-native';
+} from "react";
+import { useColorScheme } from "react-native";
 import {
   DEFAULT_THEME_PREFERENCE,
   loadThemePreference,
@@ -19,7 +19,7 @@ import {
   type Theme,
   type ThemePreference,
   type ThemePreferenceStorage,
-} from './theme';
+} from "./theme";
 
 const defaultThemeStorage: ThemePreferenceStorage = {
   getItem: (key) => AsyncStorage.getItem(key),
@@ -34,7 +34,8 @@ type ThemePreferenceContextValue = {
   hydrated: boolean;
 };
 
-const ThemePreferenceContext = createContext<ThemePreferenceContextValue | null>(null);
+const ThemePreferenceContext =
+  createContext<ThemePreferenceContextValue | null>(null);
 
 export function ThemeProvider({
   children,
@@ -44,7 +45,9 @@ export function ThemeProvider({
   storage?: ThemePreferenceStorage;
 }) {
   const systemScheme = useColorScheme();
-  const [preference, setPreferenceState] = useState<ThemePreference>(DEFAULT_THEME_PREFERENCE);
+  const [preference, setPreferenceState] = useState<ThemePreference>(
+    DEFAULT_THEME_PREFERENCE,
+  );
   const [hydrated, setHydrated] = useState(false);
   const userChangedRef = useRef(false);
 
@@ -88,12 +91,27 @@ export function ThemeProvider({
 
 export function useTheme(): Theme {
   const theme = useContext(ThemeContext);
-  if (!theme) throw new Error('useTheme must be used within a ThemeProvider');
+  if (!theme) throw new Error("useTheme must be used within a ThemeProvider");
   return theme;
+}
+
+/** For boundaries that can render above the provider, like the root ErrorBoundary. */
+export function useOptionalTheme(): Theme | null {
+  return useContext(ThemeContext);
+}
+
+export function ThemeScope({
+  theme,
+  children,
+}: { theme: Theme; children: ReactNode }) {
+  return (
+    <ThemeContext.Provider value={theme}>{children}</ThemeContext.Provider>
+  );
 }
 
 export function useThemePreference(): ThemePreferenceContextValue {
   const value = useContext(ThemePreferenceContext);
-  if (!value) throw new Error('useThemePreference must be used within a ThemeProvider');
+  if (!value)
+    throw new Error("useThemePreference must be used within a ThemeProvider");
   return value;
 }
