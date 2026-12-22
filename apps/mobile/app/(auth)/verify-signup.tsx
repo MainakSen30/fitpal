@@ -1,32 +1,41 @@
-import { Alert, type TextInputInstance } from 'react-native';
-import { useEffect, useRef, useState } from 'react';
-import { router } from 'expo-router';
+import { Alert, type TextInputInstance } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { router } from "expo-router";
 import {
   AuthBrand,
   AuthButton,
+  AuthLoading,
   AuthScreen,
   AuthTextButton,
-} from '../../src/components/auth/AuthUI';
-import { OtpInput, OtpMessage, OtpScreen } from '../../src/components/auth/OtpUI';
+} from "../../src/components/auth/AuthUI";
+import {
+  OtpInput,
+  OtpMessage,
+  OtpScreen,
+} from "../../src/components/auth/OtpUI";
 import {
   createSignupService,
   mapResendResult,
   mapVerifyResult,
   type SignupActions,
-} from '../../src/lib/signup';
-import { createSignupPost } from '../../src/lib/signup-http';
-import { session } from '../../src/lib/session';
-import { isOtpComplete, maskOtpDestination, normalizeOtpInput } from '../../src/lib/otp';
+} from "../../src/lib/signup";
+import { createSignupPost } from "../../src/lib/signup-http";
+import { session } from "../../src/lib/session";
+import {
+  isOtpComplete,
+  maskOtpDestination,
+  normalizeOtpInput,
+} from "../../src/lib/otp";
 import {
   createSignupStorage,
   loadVerifyContext,
   resendCooldownRemaining,
   type PendingSignupRecord,
   type SignupStorage as SignupStorageAdapter,
-} from '../../src/lib/signup-storage';
+} from "../../src/lib/signup-storage";
 
 type VerifyScreenServiceDeps = {
-  post?: SignupActions['post'];
+  post?: SignupActions["post"];
   storage?: SignupStorageAdapter;
 };
 
@@ -38,22 +47,28 @@ export function createVerifyScreenService(deps: VerifyScreenServiceDeps = {}) {
     saveSessionToken: async (token, user) => {
       await saveSessionToken(token);
       const u =
-        user && typeof user === 'object' && typeof (user as { id?: unknown }).id === 'string'
+        user &&
+        typeof user === "object" &&
+        typeof (user as { id?: unknown }).id === "string"
           ? (user as { id: string } & Record<string, unknown>)
           : null;
       session.establish(token, u);
     },
   };
-  const service = createSignupService({ ...storage, post: deps.post ?? createSignupPost() });
+  const service = createSignupService({
+    ...storage,
+    post: deps.post ?? createSignupPost(),
+  });
   return { service, storage };
 }
 
-const { service: signupService, storage: signupStorage } = createVerifyScreenService();
+const { service: signupService, storage: signupStorage } =
+  createVerifyScreenService();
 
 export default function VerifySignupScreen() {
   const [record, setRecord] = useState<PendingSignupRecord | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [code, setCode] = useState('');
+  const [code, setCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
@@ -68,23 +83,29 @@ export default function VerifySignupScreen() {
   useEffect(() => {
     let active = true;
     (async () => {
-      const result = await loadVerifyContext({ service: signupService, storage: signupStorage });
+      const result = await loadVerifyContext({
+        service: signupService,
+        storage: signupStorage,
+      });
       if (!active) return;
-      if (result.kind === 'ready') setRecord(result.record);
-      else if (result.kind === 'authenticated') router.replace('/(tabs)');
-      else if (result.kind === 'failed') setLoadFailed(true);
-      else router.replace('./signup');
+      if (result.kind === "ready") setRecord(result.record);
+      else if (result.kind === "authenticated") router.replace("/(tabs)");
+      else if (result.kind === "failed") setLoadFailed(true);
+      else router.replace("./signup");
       setLoading(false);
     })();
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!record || record.pending.kind !== 'accepted') {
+    if (!record || record.pending.kind !== "accepted") {
       setCooldown(0);
       return;
     }
-    const update = () => setCooldown(resendCooldownRemaining(record.updatedAt, Date.now()));
+    const update = () =>
+      setCooldown(resendCooldownRemaining(record.updatedAt, Date.now()));
     update();
     const timer = setInterval(update, 1000);
     return () => clearInterval(timer);
@@ -94,19 +115,25 @@ export default function VerifySignupScreen() {
     try {
       const cleared = await signupService.clearPending();
       if (!cleared) {
-        Alert.alert('Could not start over', 'We could not clear the saved signup. Please retry.');
+        Alert.alert(
+          "Could not start over",
+          "We could not clear the saved signup. Please retry.",
+        );
         return;
       }
-      router.replace('./signup');
+      router.replace("./signup");
     } catch {
-      Alert.alert('Could not start over', 'We could not clear the saved signup. Please retry.');
+      Alert.alert(
+        "Could not start over",
+        "We could not clear the saved signup. Please retry.",
+      );
     }
   };
 
   const onSubmit = async () => {
     if (verifyRef.current) return;
     if (!isOtpComplete(code)) {
-      setErrorMessage('Enter the 6-digit code.');
+      setErrorMessage("Enter the 6-digit code.");
       otpRef.current?.focus();
       return;
     }
@@ -116,22 +143,23 @@ export default function VerifySignupScreen() {
     setLoginRequired(false);
     try {
       const outcome = mapVerifyResult(await signupService.verify({ code }));
-      if (outcome.kind === 'success') {
-        if (outcome.cleanupFailed) await signupService.clearPending().catch(() => false);
-        router.replace('/(tabs)');
+      if (outcome.kind === "success") {
+        if (outcome.cleanupFailed)
+          await signupService.clearPending().catch(() => false);
+        router.replace("/(tabs)");
         return;
       }
-      if (outcome.kind === 'sessionPersistenceFailed') {
-        setCode('');
+      if (outcome.kind === "sessionPersistenceFailed") {
+        setCode("");
         otpRef.current?.focus();
         setInfoMessage(outcome.message);
         setLoginRequired(true);
         return;
       }
-      if (outcome.kind === 'restart') {
-        Alert.alert('Verification unavailable', outcome.message, [
-          { text: 'Cancel' },
-          { text: 'Start over', onPress: startOver },
+      if (outcome.kind === "restart") {
+        Alert.alert("Verification unavailable", outcome.message, [
+          { text: "Cancel" },
+          { text: "Start over", onPress: startOver },
         ]);
         return;
       }
@@ -149,10 +177,10 @@ export default function VerifySignupScreen() {
     setErrorMessage(null);
     try {
       const outcome = mapResendResult(await signupService.resend());
-      if (outcome.kind === 'restart') {
-        Alert.alert('Verification unavailable', outcome.message, [
-          { text: 'Cancel' },
-          { text: 'Start over', onPress: startOver },
+      if (outcome.kind === "restart") {
+        Alert.alert("Verification unavailable", outcome.message, [
+          { text: "Cancel" },
+          { text: "Start over", onPress: startOver },
         ]);
         return;
       }
@@ -161,7 +189,9 @@ export default function VerifySignupScreen() {
         setRecord(await signupStorage.loadPendingRecord());
       } catch {
         setInfoMessage(null);
-        setErrorMessage('We could not refresh your signup after resending. Please retry.');
+        setErrorMessage(
+          "We could not refresh your signup after resending. Please retry.",
+        );
       }
     } finally {
       setResending(false);
@@ -173,6 +203,7 @@ export default function VerifySignupScreen() {
     return (
       <AuthScreen>
         <AuthBrand />
+        <AuthLoading label="Checking your signup" />
       </AuthScreen>
     );
   }
@@ -190,20 +221,27 @@ export default function VerifySignupScreen() {
     );
   }
 
-  const deliveryUnavailable = record.pending.kind === 'delivery-failed';
-  const destination = record.pending.kind === 'accepted'
-    ? (record.pending.channel === 'email' ? record.pending.email : record.pending.phone)
-    : (record.pending.email ?? record.pending.phone);
-  const maskedDestination = destination ? maskOtpDestination(destination) : null;
+  const deliveryUnavailable = record.pending.kind === "delivery-failed";
+  const destination =
+    record.pending.kind === "accepted"
+      ? record.pending.channel === "email"
+        ? record.pending.email
+        : record.pending.phone
+      : (record.pending.email ?? record.pending.phone);
+  const maskedDestination = destination
+    ? maskOtpDestination(destination)
+    : null;
 
   return (
     <OtpScreen
       backHref="/(auth)/signup"
       backLabel="Back to sign up"
       title="Check your inbox"
-      subtitle={deliveryUnavailable
-        ? "We couldn't deliver a code. Request a new one to continue"
-        : "We sent a 6-digit code to your account"}
+      subtitle={
+        deliveryUnavailable
+          ? "We couldn't deliver a code. Request a new one to continue"
+          : "We sent a 6-digit code to your account"
+      }
       destination={deliveryUnavailable ? null : maskedDestination}
       footer={
         <OtpMessage tone="info">
@@ -217,7 +255,7 @@ export default function VerifySignupScreen() {
       {loginRequired && (
         <AuthButton
           title="Sign in with password"
-          onPress={() => router.replace('/(auth)/login')}
+          onPress={() => router.replace("/(auth)/login")}
         />
       )}
 
@@ -235,15 +273,17 @@ export default function VerifySignupScreen() {
       />
 
       <AuthButton
-        title={verifying ? 'Verifying' : 'Verify code'}
+        title={verifying ? "Verifying" : "Verify code"}
         loading={verifying}
-        disabled={verifying || resending || deliveryUnavailable || loginRequired}
+        disabled={
+          verifying || resending || deliveryUnavailable || loginRequired
+        }
         onPress={onSubmit}
       />
 
       <AuthButton
         variant="secondary"
-        title={cooldown > 0 ? `Resend code (${cooldown}s)` : 'Resend code'}
+        title={cooldown > 0 ? `Resend code (${cooldown}s)` : "Resend code"}
         loading={resending}
         disabled={resending || verifying || cooldown > 0 || loginRequired}
         onPress={onResend}
