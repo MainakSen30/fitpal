@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +12,7 @@ import {
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
 import { useNutritionQuery, useProfileDraft } from '../../src/components/profile/useProfileData';
+import { Text } from '../../src/components/primitives';
 import {
   draftFromNutrition,
   nutritionInputFromDraft,
@@ -21,7 +22,7 @@ import {
   validateNutritionDraft,
   type NutritionDraft,
 } from '../../src/lib/profile';
-import { brand, spacing } from '../../src/theme/tokens';
+import { spacing } from '../../src/theme';
 
 const SUGGESTIONS = ['High protein', 'Vegetarian', 'Vegan', 'Dairy free', 'No shellfish'];
 
@@ -111,11 +112,13 @@ export default function DietProfileScreen() {
           {success ? <FeedbackBanner message={success} tone="success" /> : null}
           {formError ? <FeedbackBanner message={formError} /> : null}
           {!query.data?.dietaryPreferences?.length ? (
-            <Text style={styles.emptyNote}>No dietary preferences recorded yet.</Text>
+            <Text variant="bodySmall" tone="muted">
+              No dietary preferences recorded yet.
+            </Text>
           ) : null}
 
           <ProfileCard>
-            <SectionTitle title="Preferences" />
+            <SectionTitle index={1} title="Preferences" />
             <ProfileField
               label="Dietary preferences"
               value={draft.dietaryPreferences}
@@ -124,7 +127,7 @@ export default function DietProfileScreen() {
               hint="Up to 20 short items, separated by commas. Leave blank to clear."
               multiline
             />
-            <SectionTitle title="Quick add" />
+            <SectionTitle index={2} title="Quick add" />
             <View style={styles.chips}>
               {SUGGESTIONS.map((item) => (
                 <ChoiceChip
@@ -140,7 +143,11 @@ export default function DietProfileScreen() {
             </View>
           </ProfileCard>
 
-          {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
+          {dirty ? (
+            <Text variant="caption" tone="muted" style={styles.dirty}>
+              Unsaved changes
+            </Text>
+          ) : null}
           <View style={styles.actions}>
             <ProfileActionButton
               title="Save changes"
@@ -162,9 +169,8 @@ export default function DietProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.md },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  emptyNote: { color: brand.cream400, fontSize: 13, lineHeight: 19 },
-  dirty: { color: brand.cream400, fontSize: 12, marginTop: spacing.sm },
-  actions: { gap: spacing.sm },
+  stack: { gap: spacing[4] },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2] },
+  dirty: { marginTop: spacing[2] },
+  actions: { gap: spacing[3] },
 });
