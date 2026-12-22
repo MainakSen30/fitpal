@@ -1,9 +1,13 @@
 import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StatusBar } from "expo-status-bar";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { View } from "react-native";
 import { SessionGate } from "../src/components/SessionGate";
+import {
+  WelcomeProvider,
+  useWelcome,
+} from "../src/components/welcome/WelcomeProvider";
 import { ErrorFallback } from "../src/components/ui/ErrorFallback";
 import { getRootNavigationAccess } from "../src/lib/root-navigation-policy";
 import {
@@ -29,6 +33,13 @@ function RootNavigator() {
   const boundary = resolveSessionGateBoundary(useSessionSnapshot());
   const access = getRootNavigationAccess(boundary.kind);
   const theme = useTheme();
+  const welcome = useWelcome();
+
+  // Anyone who reaches the product has effectively finished onboarding, so a
+  // later sign-out returns to the auth choice instead of replaying the intro.
+  useEffect(() => {
+    if (boundary.kind === "verified" && !welcome.completed) welcome.complete();
+  }, [boundary.kind, welcome.completed, welcome.complete]);
 
   return (
     <Stack
@@ -69,9 +80,10 @@ function AppShell() {
   const { ready } = useAppFonts();
   const theme = useTheme();
   const { hydrated } = useThemePreference();
+  const welcome = useWelcome();
   const shellStyle = { flex: 1, backgroundColor: theme.colors.canvas };
 
-  if (!ready || !hydrated) {
+  if (!ready || !hydrated || !welcome.hydrated) {
     return (
       <View style={shellStyle}>
         <StatusBar style={theme.statusBarStyle} />
@@ -94,9 +106,11 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <AppShell />
-      </QueryClientProvider>
+      <WelcomeProvider>
+        <QueryClientProvider client={queryClient}>
+          <AppShell />
+        </QueryClientProvider>
+      </WelcomeProvider>
     </ThemeProvider>
   );
 }
