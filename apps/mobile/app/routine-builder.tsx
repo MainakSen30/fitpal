@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft } from 'lucide-react-native';
+
 import {
   BuilderNameField,
   ExerciseEntry,
@@ -10,6 +10,7 @@ import {
 } from '../src/components/routines/RoutinesUI';
 import { Badge, Button, Heading, Screen, Surface, Text } from '../src/components/primitives';
 import {
+  BackButton,
   TrainingErrorState,
   TrainingSkeleton,
 } from '../src/components/training/TrainingUI';
@@ -35,7 +36,7 @@ import {
 } from '../src/lib/routines';
 import { useSessionSnapshot } from '../src/lib/session';
 import { weeklyPlanKeys } from '../src/lib/weekly-plan';
-import { componentSizes, spacing, useTheme } from '../src/theme';
+import { spacing, useTheme } from '../src/theme';
 
 export default function RoutineBuilderScreen() {
   const router = useRouter();
@@ -226,14 +227,9 @@ export default function RoutineBuilderScreen() {
         ),
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Back"
-        onPress={() => router.back()}
-        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-      >
-        <ArrowLeft size={20} color={colors.textPrimary} strokeWidth={1.8} />
-      </Pressable>
+      <View style={styles.backRow}>
+        <BackButton onPress={() => router.back()} />
+      </View>
 
       <View style={styles.header}>
         <Text variant="label" tone="muted">
@@ -321,7 +317,7 @@ export default function RoutineBuilderScreen() {
             <Text
               accessibilityLiveRegion="polite"
               variant="bodySmall"
-              style={{ color: colors.accentSecondary }}
+              style={{ color: colors.stateDangerText }}
             >
               {formError}
             </Text>
@@ -345,17 +341,9 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     paddingBottom: spacing[8],
   },
-  back: {
-    alignSelf: 'flex-start',
+  backRow: {
     marginTop: spacing[4],
     marginBottom: spacing[4],
-    width: componentSizes.touchTarget,
-    height: componentSizes.touchTarget,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pressed: {
-    opacity: 0.7,
   },
   header: {
     marginBottom: spacing[6],
