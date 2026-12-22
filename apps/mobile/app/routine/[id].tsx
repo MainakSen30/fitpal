@@ -1,11 +1,12 @@
 import { useCallback } from 'react';
-import { Alert, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
+import { Alert, RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft, Play, Trash2 } from 'lucide-react-native';
+import { Play, Trash2 } from 'lucide-react-native';
 import { Button, Heading, Screen, Surface, Text } from '../../src/components/primitives';
 import { ExerciseSummaryRow } from '../../src/components/routines/RoutinesUI';
 import {
+  BackButton,
   TrainingEmptyState,
   TrainingErrorState,
   TrainingSkeleton,
@@ -20,7 +21,7 @@ import {
 } from '../../src/lib/routines';
 import { useSessionSnapshot } from '../../src/lib/session';
 import { weeklyPlanKeys } from '../../src/lib/weekly-plan';
-import { componentSizes, spacing, useTheme } from '../../src/theme';
+import { spacing, useTheme } from '../../src/theme';
 
 function targetSummary(exercise: RoutineExercise): string {
   const parts: string[] = [];
@@ -93,15 +94,7 @@ export default function RoutineDetailScreen() {
         ),
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Back to routines"
-        onPress={() => router.back()}
-        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-      >
-        <ArrowLeft size={18} color={colors.textPrimary} strokeWidth={1.8} />
-        <Text variant="label">Routines</Text>
-      </Pressable>
+      <BackButton label="Routines" onPress={() => router.back()} />
 
       {detailQuery.isPending ? (
         <View style={styles.stack}>
@@ -185,18 +178,6 @@ export default function RoutineDetailScreen() {
 const styles = StyleSheet.create({
   scrollContent: {
     flexGrow: 1,
-  },
-  back: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginTop: spacing[4],
-    marginBottom: spacing[6],
-    alignSelf: 'flex-start',
-    minHeight: componentSizes.touchTarget,
-  },
-  pressed: {
-    opacity: 0.7,
   },
   stack: {
     gap: spacing[5],
