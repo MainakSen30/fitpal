@@ -1,12 +1,12 @@
 import React from "react";
-import { Alert, StyleSheet, Text } from "react-native";
+import { Alert, StyleSheet, View } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { DashboardActionButton, DashboardCard } from "../dashboard/DashboardUI";
+import { Badge, Button, Heading, Surface, Text } from "../primitives";
 import {
   enableOfflineWorkoutAuthorization,
   type OfflineWorkoutProvisioningFailure,
 } from "../../lib/offline-workout-authorization-storage";
-import { brand, spacing } from "../../theme/tokens";
+import { borderWidths, spacing, useTheme } from "../../theme";
 import { confirmOfflineRecovery } from "./offline-recovery-confirmation";
 
 type Availability = "checking" | "available" | "unavailable";
@@ -54,6 +54,7 @@ const FAILURE_COPY: Record<OfflineWorkoutProvisioningFailure, string> = {
  * biometric-protected recovery record for a later phase.
  */
 export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
+  const { colors } = useTheme();
   const [availability, setAvailability] =
     React.useState<Availability>("checking");
   const [status, setStatus] = React.useState<Status>("idle");
@@ -98,13 +99,14 @@ export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
 
   if (status === "saved") {
     return (
-      <DashboardCard style={styles.card}>
-        <Text style={styles.title}>Offline recovery is saved</Text>
-        <Text style={styles.body}>
+      <Surface style={styles.card}>
+        <Badge label="Saved" tone="primary" />
+        <Heading variant="item">Offline recovery is saved</Heading>
+        <Text variant="bodySmall" tone="secondary">
           Protected for 7 days. Offline access is not available in this version
           yet.
         </Text>
-      </DashboardCard>
+      </Surface>
     );
   }
 
@@ -112,9 +114,12 @@ export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
   const saving = status === "saving";
 
   return (
-    <DashboardCard style={styles.card}>
-      <Text style={styles.title}>Offline recovery</Text>
-      <Text style={styles.body}>
+    <Surface style={styles.card}>
+      <View style={styles.head}>
+        <Heading variant="item">Offline recovery</Heading>
+        <Badge label="On-device" tone="neutral" />
+      </View>
+      <Text variant="bodySmall" tone="secondary">
         Save this workout so you can reopen it after a restart. Unlocking uses
         your device biometrics. Your workout draft stays on this device and is
         not encrypted by this setting.
@@ -123,40 +128,51 @@ export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
           : ""}
       </Text>
       {unavailable ? (
-        <Text style={styles.warning}>
+        <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
           Biometric authentication isn&apos;t available on this device, so
           offline recovery can&apos;t be enabled.
         </Text>
       ) : (
-        <Text style={styles.note}>
+        <Text variant="caption" tone="muted">
           {availability === "checking"
             ? "Checking device biometrics…"
             : "Offline access is not available in this version yet."}
         </Text>
       )}
       {failure ? (
-        <Text accessibilityRole="alert" style={styles.error}>
+        <Text
+          accessibilityRole="alert"
+          variant="bodySmall"
+          style={[
+            styles.error,
+            { borderLeftColor: colors.accentSecondary },
+          ]}
+        >
           {failure}
         </Text>
       ) : null}
-      <DashboardActionButton
+      <Button
         title={saving ? "Saving" : "Enable offline recovery"}
         variant="secondary"
         onPress={confirm}
         loading={saving}
         disabled={saving || unavailable || availability === "checking"}
-        style={styles.action}
+        fullWidth
       />
-    </DashboardCard>
+    </Surface>
   );
 }
 
 const styles = StyleSheet.create({
-  card: { gap: spacing.sm },
-  title: { color: brand.cream100, fontSize: 15, fontWeight: "600" },
-  body: { color: brand.cream300, fontSize: 13, lineHeight: 20 },
-  note: { color: brand.cream400, fontSize: 12, lineHeight: 18 },
-  warning: { color: brand.clay, fontSize: 12, lineHeight: 18 },
-  error: { color: brand.clay, fontSize: 12, lineHeight: 18 },
-  action: { marginTop: spacing.xs },
+  card: { gap: spacing[3] },
+  head: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: spacing[3],
+  },
+  error: {
+    borderLeftWidth: borderWidths.control,
+    paddingLeft: spacing[3],
+  },
 });
