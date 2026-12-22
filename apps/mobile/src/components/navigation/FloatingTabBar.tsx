@@ -1,11 +1,28 @@
-import type React from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
-import { BlurView } from 'expo-blur';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { brand, radii, spacing } from '../../theme/tokens';
+import type React from "react";
+import { useState } from "react";
+import {
+  Pressable,
+  StyleSheet,
+  Text as RNText,
+  View,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  borderWidths,
+  componentSizes,
+  hardShadow,
+  radii,
+  spacing,
+  typography,
+  useTheme,
+} from "../../theme";
 
-/** Expert-level minimal shape of the tab bar props supplied by expo-router v58's bottom tags. */
+/** Height the bar occupies above the bottom safe-area inset. */
+export const TAB_BAR_CLEARANCE = 78;
+
+/** Shape of the tab bar props supplied by expo-router's bottom tabs. */
 type TabBarProps = {
   state: {
     index: number;
@@ -17,7 +34,11 @@ type TabBarProps = {
       options: {
         title?: string;
         tabBarAccessibilityLabel?: string;
-        tabBarIcon?: (props: { focused: boolean; color: string; size: number }) => React.ReactNode;
+        tabBarIcon?: (props: {
+          focused: boolean;
+          color: string;
+          size: number;
+        }) => React.ReactNode;
       };
     }
   >;
@@ -25,175 +46,152 @@ type TabBarProps = {
 };
 
 /**
- * Floating translucent pill tab bar (liquid glass).
- * - expo-blur translucency, with a translucent surface fallback where blur is unsupported
- * - sliding soft orange highlight for the active route
- * - icons come from each screen's `tabBarIcon` option (lucide-react-native)
+ * Theme-aware neo-brutalist tab bar: square bordered surface, hard offset
+ * shadow, lime active tile, and 48px touch targets.
  */
-export function FloatingTabBar({ state, descriptors, navigateToTab }: TabBarProps) {
+export function FloatingTabBar({
+  state,
+  descriptors,
+  navigateToTab,
+}: TabBarProps) {
   const insets = useSafeAreaInsets();
-  const [trackWidth, setTrackWidth] = useState(0);
-  const [reduceMotion, setReduceMotion] = useState(false);
-  const indicatorX = useRef(new Animated.Value(0)).current;
-  const indicatorOpacity = useRef(new Animated.Value(0)).current;
-  const hasAppeared = useRef(false);
-  const tabWidth = state.routes.length > 0 ? trackWidth / state.routes.length : 0;
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-  }, []);
-
-  useLayoutEffect(() => {
-    if (trackWidth === 0) return;
-    const indicatorWidth = tabWidth - INDICATOR_INSET * 2;
-    const target = state.index * tabWidth + INDICATOR_INSET;
-    if (reduceMotion) {
-      indicatorX.setValue(target);
-      indicatorOpacity.setValue(1);
-      hasAppeared.current = true;
-      return;
-    }
-    if (!hasAppeared.current) {
-      hasAppeared.current = true;
-      Animated.parallel([
-        Animated.spring(indicatorX, { toValue: target, useNativeDriver: true, speed: 30, bounciness: 0 }),
-        Animated.timing(indicatorOpacity, { toValue: 1, duration: 250, useNativeDriver: true }),
-      ]).start();
-      return;
-    }
-    Animated.spring(indicatorX, {
-      toValue: target,
-      useNativeDriver: true,
-      speed: 30,
-      bounciness: 0,
-    }).start();
-  }, [state.index, tabWidth, trackWidth, reduceMotion, indicatorX, indicatorOpacity]);
+  const { colors } = useTheme();
+  const [focusedKey, setFocusedKey] = useState<string | null>(null);
 
   return (
     <View
       pointerEvents="box-none"
-      style={[
-        styles.wrapper,
-        {
-          bottom: insets.bottom + spacing.xs,
-          paddingHorizontal: spacing.lg,
-        },
-      ] as StyleProp<ViewStyle>}
+      style={
+        [
+          styles.wrapper,
+          {
+            bottom: insets.bottom + spacing[2],
+            paddingHorizontal: spacing[4],
+          },
+        ] as StyleProp<ViewStyle>
+      }
     >
-      <View style={styles.pillShadow}>
-        <View style={styles.pillClip}>
-          <BlurView intensity={28} tint="dark" style={styles.blur} blurMethod="dimezisBlurView">
-            <View style={styles.pillInner}>
-              <View style={styles.track} onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}>
-                <Animated.View
-                  style={[
-                    styles.indicator,
-                    {
-                      opacity: indicatorOpacity,
-                      width: Math.max(0, tabWidth - INDICATOR_INSET * 2),
-                      transform: [{ translateX: indicatorX }],
-                    },
-                  ]}
-                />
-                {state.routes.map((route, index) => {
-                  const { options } = descriptors[route.key];
-                  const isFocused = state.index === index;
+      <View
+        accessibilityRole="tablist"
+        style={[
+          styles.bar,
+          {
+            backgroundColor: colors.surface1,
+            borderColor: colors.borderStrong,
+          },
+          hardShadow("md", colors.shadow),
+        ]}
+      >
+        {state.routes.map((route, index) => {
+          const { options } = descriptors[route.key];
+          const isFocused = state.index === index;
+          const isKeyboardFocused = focusedKey === route.key;
+          const foreground = isFocused
+            ? colors.onAccentPrimary
+            : colors.textSecondary;
 
-                  const onPress = () => {
-                    if (!isFocused) {
-                      navigateToTab(route.key);
-                    }
-                  };
+          const onPress = () => {
+            if (!isFocused) {
+              navigateToTab(route.key);
+            }
+          };
 
-                  return (
-                    <Pressable
-                      key={route.key}
-                      accessibilityRole="tab"
-                      accessibilityState={isFocused ? { selected: true } : {}}
-                      accessibilityLabel={options.tabBarAccessibilityLabel}
-                      onPress={onPress}
-                      style={({ pressed }) => [styles.tab, pressed && styles.tabPressed]}
-                    >
-                      {options.tabBarIcon?.({ color: isFocused ? brand.cream100 : brand.cream400, size: 20, focused: isFocused })}
-                      <Text
-                        numberOfLines={1}
-                        adjustsFontSizeToFit
-                        style={[styles.label, { color: isFocused ? brand.cream100 : brand.cream400 }]}
-                      >
-                        {options.title ?? route.name}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </View>
-          </BlurView>
-        </View>
+          return (
+            <Pressable
+              key={route.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: isFocused }}
+              accessibilityLabel={
+                options.tabBarAccessibilityLabel ?? options.title ?? route.name
+              }
+              hitSlop={4}
+              onFocus={() => setFocusedKey(route.key)}
+              onBlur={() =>
+                setFocusedKey((current) =>
+                  current === route.key ? null : current,
+                )
+              }
+              onPress={onPress}
+              style={({ pressed }) => [
+                styles.tab,
+                isFocused && {
+                  backgroundColor: colors.accentPrimary,
+                  borderColor: colors.borderStrong,
+                },
+                !isFocused && styles.tabInactive,
+                isKeyboardFocused && {
+                  outlineWidth: borderWidths.control,
+                  outlineOffset: 1,
+                  outlineStyle: "solid",
+                  outlineColor: colors.focusRing,
+                },
+                pressed && styles.tabPressed,
+              ]}
+            >
+              {options.tabBarIcon?.({
+                color: foreground,
+                size: 20,
+                focused: isFocused,
+              })}
+              <RNText
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={[
+                  styles.label,
+                  typography.caption,
+                  {
+                    color: isFocused
+                      ? colors.onAccentPrimary
+                      : colors.textMuted,
+                  },
+                ]}
+              >
+                {options.title ?? route.name}
+              </RNText>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
 }
 
-const INDICATOR_INSET = 5;
-
 const styles = StyleSheet.create({
   wrapper: {
-    position: 'absolute',
+    position: "absolute",
     left: 0,
     right: 0,
+    padding: 0,
   },
-  pillShadow: {
-    alignSelf: 'stretch',
-    borderRadius: radii.pill,
-    shadowColor: '#000',
-    shadowOpacity: 0.24,
-    shadowRadius: 16,
-    shadowOffset: { width: 0, height: 8 },
-    elevation: 8,
-  },
-  pillClip: {
-    alignSelf: 'stretch',
-    borderRadius: radii.pill,
-    overflow: 'hidden',
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    backgroundColor: 'rgba(42, 8, 18, 0.84)',
-  },
-  blur: {
-    backgroundColor: 'rgba(42, 8, 18, 0.4)',
-  },
-  pillInner: {
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
-  },
-  track: {
-    alignSelf: 'stretch',
-    flexDirection: 'row',
-    alignItems: 'stretch',
-    borderRadius: radii.pill,
-  },
-  indicator: {
-    position: 'absolute',
-    top: 0,
-    bottom: 0,
-    borderRadius: radii.pill,
-    backgroundColor: brand.wine700,
-    borderWidth: 1,
-    borderColor: brand.hairlineStrong,
+  bar: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: spacing[1],
+    padding: spacing[1],
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
   },
   tab: {
     flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 4,
-    paddingVertical: 10,
+    minHeight: componentSizes.controlHeight.md,
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+    paddingVertical: spacing[1],
+    paddingHorizontal: spacing[1],
+    borderRadius: radii.none,
+    borderWidth: borderWidths.control,
+    borderColor: "transparent",
+  },
+  tabInactive: {
+    backgroundColor: "transparent",
   },
   tabPressed: {
     opacity: 0.7,
   },
   label: {
     fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.2,
+    lineHeight: 13,
+    letterSpacing: 0.4,
   },
 });
