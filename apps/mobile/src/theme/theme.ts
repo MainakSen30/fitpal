@@ -48,6 +48,8 @@ export type ThemeColors = {
   stateSuccess: string;
   stateWarning: string;
   stateDanger: string;
+  /** Coral shade that stays AA-readable as text on this theme's surfaces. */
+  stateDangerText: string;
   stateInfo: string;
   overlay: string;
   shadow: string;
@@ -86,6 +88,7 @@ const lightColors: ThemeColors = {
   stateSuccess: accentColors.primary,
   stateWarning: accentColors.highlight,
   stateDanger: accentColors.secondary,
+  stateDangerText: '#B8320F',
   stateInfo: accentColors.tertiary,
   overlay: 'rgba(0, 0, 0, 0.55)',
   shadow: accentColors.black,
@@ -118,6 +121,7 @@ const darkColors: ThemeColors = {
   stateSuccess: accentColors.primary,
   stateWarning: accentColors.highlight,
   stateDanger: accentColors.secondary,
+  stateDangerText: accentColors.secondary,
   stateInfo: '#6B8AFF',
   overlay: 'rgba(0, 0, 0, 0.70)',
   shadow: '#FAF8F5', // Cream-toned hard shadows in dark mode
