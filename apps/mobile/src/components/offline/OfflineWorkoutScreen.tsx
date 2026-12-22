@@ -214,7 +214,7 @@ function ReadOnlyWorkoutContent({
                     variant="caption"
                     style={{
                       color: set.completed
-                        ? colors.stateSuccess
+                        ? colors.textPrimary
                         : colors.textMuted,
                     }}
                   >
