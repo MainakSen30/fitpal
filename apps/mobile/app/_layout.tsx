@@ -1,10 +1,14 @@
 import { Stack, type ErrorBoundaryProps } from "expo-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { StatusBar } from "expo-status-bar";
 import { useState } from "react";
+import { View } from "react-native";
 import { SessionGate } from "../src/components/SessionGate";
 import { ErrorFallback } from "../src/components/ui/ErrorFallback";
 import { getRootNavigationAccess } from "../src/lib/root-navigation-policy";
 import { resolveSessionGateBoundary, useSessionSnapshot } from "../src/lib/session";
+import { ThemeProvider, useTheme, useThemePreference } from "../src/theme";
+import { useAppFonts } from "../src/theme/fonts";
 
 // Expo Router renders this when anything below the root layout throws during
 // render, instead of leaving the user on a blank screen.
@@ -51,14 +55,38 @@ function RootNavigator() {
   );
 }
 
+function AppShell() {
+  const { ready } = useAppFonts();
+  const theme = useTheme();
+  const { hydrated } = useThemePreference();
+
+  if (!ready || !hydrated) {
+    return (
+      <>
+        <StatusBar style={theme.statusBarStyle} />
+        <View style={{ flex: 1, backgroundColor: theme.colors.canvas }} />
+      </>
+    );
+  }
+
+  return (
+    <>
+      <StatusBar style={theme.statusBarStyle} />
+      <SessionGate>
+        <RootNavigator />
+      </SessionGate>
+    </>
+  );
+}
+
 export default function RootLayout() {
   const [queryClient] = useState(() => new QueryClient());
 
   return (
-    <QueryClientProvider client={queryClient}>
-      <SessionGate>
-        <RootNavigator />
-      </SessionGate>
-    </QueryClientProvider>
+    <ThemeProvider>
+      <QueryClientProvider client={queryClient}>
+        <AppShell />
+      </QueryClientProvider>
+    </ThemeProvider>
   );
 }
