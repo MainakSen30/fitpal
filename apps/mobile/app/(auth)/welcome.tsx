@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Animated,
+  DevSettings,
   Easing,
   Pressable,
   StyleSheet,
@@ -8,7 +9,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { BrandLogo } from '../../src/components/ui/BrandLogo';
 import { Button, Heading, Screen, Text } from '../../src/components/primitives';
@@ -18,7 +19,7 @@ import {
   spacing,
   ThemeScope,
   themes,
-  useReducedMotion,
+  useReducedMotionPreference,
 } from '../../src/theme';
 
 const INK = '#0B0B0B';
@@ -26,26 +27,26 @@ const LIME = '#C8FF00';
 const PAPER = '#FAF8F5';
 const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 
-const OWN_WORDS = ['OWN', 'YOUR', 'PROGRESS'] as const;
-
 export default function WelcomeScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const reducedMotion = useReducedMotion();
-  const { completed, complete } = useWelcome();
+  const { reducedMotion, resolved: motionResolved } = useReducedMotionPreference();
+  const { completed, complete, reset } = useWelcome();
+  const params = useLocalSearchParams<{ replay?: string }>();
   const [phase, setPhase] = useState<'intro' | 'choice'>(completed ? 'choice' : 'intro');
 
-  const taglineSize = Math.min(34, Math.max(22, Math.round(width * 0.075)));
-  const ownSize = Math.round(taglineSize * 0.64);
+  // The longest line is "TRACK YOUR" (10 glyphs); 0.135 keeps it inside the
+  // gutters at 320pt while staying oversized on larger phones.
+  const statementSize = Math.min(64, Math.max(36, Math.round(width * 0.135)));
+  const statementLineHeight = Math.round(statementSize * 0.92);
 
-  const leftX = useRef(new Animated.Value(-width * 0.85)).current;
-  const rightX = useRef(new Animated.Value(width * 0.85)).current;
-  const leftOpacity = useRef(new Animated.Value(0)).current;
-  const rightOpacity = useRef(new Animated.Value(0)).current;
-  const wordProgress = useRef(OWN_WORDS.map(() => new Animated.Value(0))).current;
-  const logoOpacity = useRef(new Animated.Value(0)).current;
-  const logoY = useRef(new Animated.Value(10)).current;
+  const trackX = useRef(new Animated.Value(-width)).current;
+  const trackY = useRef(new Animated.Value(-72)).current;
+  const trackOpacity = useRef(new Animated.Value(0)).current;
+  const ownX = useRef(new Animated.Value(width)).current;
+  const ownY = useRef(new Animated.Value(72)).current;
+  const ownOpacity = useRef(new Animated.Value(0)).current;
   const accentScale = useRef(new Animated.Value(0)).current;
   const choiceOpacity = useRef(new Animated.Value(0)).current;
   const choiceActions = useRef([new Animated.Value(0), new Animated.Value(0)]).current;
@@ -59,76 +60,74 @@ export default function WelcomeScreen() {
     setPhase('choice');
   }, [complete]);
 
+  // Development-only replay: clears the welcome key, then reloads so the real
+  // intro mounts from its initial values. No session or theme data is touched.
+  useEffect(() => {
+    if (!__DEV__ || params.replay !== '1' || !completed) return;
+    void reset().finally(() => DevSettings.reload());
+  }, [params.replay, completed, reset]);
+
   // The cinematic pass. Native-driven opacity/translate only; reduced motion
   // goes straight to the choice so nothing waits on an animation callback.
   useEffect(() => {
-    if (phase !== 'intro') return;
+    if (phase !== 'intro' || !motionResolved) return;
     if (reducedMotion) {
       finish();
       return;
     }
+    finished.current = false;
 
     const run = Animated.sequence([
-      Animated.delay(260),
+      Animated.delay(200),
       Animated.parallel([
-        Animated.timing(leftX, {
+        Animated.timing(trackX, {
           toValue: 0,
-          duration: 720,
+          duration: 650,
           easing: EASE_OUT,
           useNativeDriver: true,
         }),
-        Animated.timing(rightX, {
+        Animated.timing(trackY, {
           toValue: 0,
-          duration: 720,
+          duration: 650,
           easing: EASE_OUT,
           useNativeDriver: true,
         }),
-        Animated.timing(leftOpacity, {
+        Animated.timing(trackOpacity, {
           toValue: 1,
-          duration: 340,
-          easing: EASE_OUT,
-          useNativeDriver: true,
-        }),
-        Animated.timing(rightOpacity, {
-          toValue: 1,
-          duration: 340,
+          duration: 240,
           easing: EASE_OUT,
           useNativeDriver: true,
         }),
       ]),
-      Animated.stagger(
-        110,
-        wordProgress.map((value) =>
-          Animated.timing(value, {
-            toValue: 1,
-            duration: 320,
-            easing: EASE_OUT,
-            useNativeDriver: true,
-          }),
-        ),
-      ),
+      Animated.delay(120),
       Animated.parallel([
-        Animated.timing(logoOpacity, {
-          toValue: 1,
-          duration: 320,
+        Animated.timing(ownX, {
+          toValue: 0,
+          duration: 650,
           easing: EASE_OUT,
           useNativeDriver: true,
         }),
-        Animated.timing(logoY, {
+        Animated.timing(ownY, {
           toValue: 0,
-          duration: 320,
+          duration: 650,
+          easing: EASE_OUT,
+          useNativeDriver: true,
+        }),
+        Animated.timing(ownOpacity, {
+          toValue: 1,
+          duration: 240,
           easing: EASE_OUT,
           useNativeDriver: true,
         }),
       ]),
-      Animated.delay(300),
+      Animated.delay(240),
       Animated.timing(accentScale, {
         toValue: 1,
         duration: 300,
         easing: EASE_OUT,
         useNativeDriver: true,
       }),
-      Animated.delay(140),
+      Animated.delay(160),
     ]);
 
     sequence.current = run;
@@ -141,14 +140,14 @@ export default function WelcomeScreen() {
   }, [
     phase,
     reducedMotion,
+    motionResolved,
     finish,
-    leftX,
-    rightX,
-    leftOpacity,
-    rightOpacity,
-    wordProgress,
-    logoOpacity,
-    logoY,
+    trackX,
+    trackY,
+    trackOpacity,
+    ownX,
+    ownY,
+    ownOpacity,
     accentScale,
   ]);
 
@@ -228,69 +227,81 @@ export default function WelcomeScreen() {
         </Pressable>
       </View>
 
-      <View style={styles.stage} accessible accessibilityLabel="FitPal. Track your workouts. Own your progress.">
-        <View style={styles.taglineClip}>
-          <View style={styles.taglineRow}>
-            <Animated.Text
-              maxFontSizeMultiplier={1.4}
+      <View style={styles.stage}>
+        <View style={styles.statements}>
+          <Animated.View
+            accessible
+            accessibilityLabel="Track your workouts"
+            style={[
+              styles.statement,
+              {
+                opacity: trackOpacity,
+                transform: [{ translateX: trackX }, { translateY: trackY }],
+              },
+            ]}
+          >
+            <Text
+              maxFontSizeMultiplier={1.2}
               style={[
-                styles.tagline,
-                { fontSize: taglineSize, lineHeight: Math.round(taglineSize * 1.06) },
-                { opacity: leftOpacity, transform: [{ translateX: leftX }] },
+                styles.statementLine,
+                { fontSize: statementSize, lineHeight: statementLineHeight },
               ]}
             >
               TRACK YOUR
-            </Animated.Text>
-            <Animated.Text
-              maxFontSizeMultiplier={1.4}
+            </Text>
+            <Text
+              maxFontSizeMultiplier={1.2}
               style={[
-                styles.tagline,
-                { fontSize: taglineSize, lineHeight: Math.round(taglineSize * 1.06) },
-                { opacity: rightOpacity, transform: [{ translateX: rightX }] },
+                styles.statementLine,
+                styles.lime,
+                { fontSize: statementSize, lineHeight: statementLineHeight },
               ]}
             >
               WORKOUTS
-            </Animated.Text>
-          </View>
-        </View>
+            </Text>
+          </Animated.View>
 
-        <View style={styles.ownRow}>
-          {OWN_WORDS.map((word, index) => (
-            <Animated.Text
-              key={word}
-              maxFontSizeMultiplier={1.4}
+          <Animated.View
+            accessible
+            accessibilityLabel="Own your progress"
+            style={[
+              styles.statement,
+              styles.statementRight,
+              {
+                opacity: ownOpacity,
+                transform: [{ translateX: ownX }, { translateY: ownY }],
+              },
+            ]}
+          >
+            <Text
+              maxFontSizeMultiplier={1.2}
               style={[
-                styles.own,
-                {
-                  fontSize: ownSize,
-                  lineHeight: Math.round(ownSize * 1.12),
-                  color: index === 1 ? PAPER : LIME,
-                  opacity: wordProgress[index],
-                  transform: [
-                    {
-                      translateY: wordProgress[index].interpolate({
-                        inputRange: [0, 1],
-                        outputRange: [12, 0],
-                      }),
-                    },
-                  ],
-                },
+                styles.statementLine,
+                { fontSize: statementSize, lineHeight: statementLineHeight },
               ]}
             >
-              {word}
-            </Animated.Text>
-          ))}
+              OWN YOUR
+            </Text>
+            <Text
+              maxFontSizeMultiplier={1.2}
+              style={[
+                styles.statementLine,
+                styles.lime,
+                { fontSize: statementSize, lineHeight: statementLineHeight },
+              ]}
+            >
+              PROGRESS
+            </Text>
+          </Animated.View>
         </View>
 
-        <Animated.View
-          style={[styles.logo, { opacity: logoOpacity, transform: [{ translateY: logoY }] }]}
-        >
-          <ThemeScope theme={themes.dark}>
-            <BrandLogo size={40} />
-          </ThemeScope>
-        </Animated.View>
-
         <Animated.View style={[styles.accentLine, { transform: [{ scaleX: accentScale }] }]} />
+      </View>
+
+      <View style={styles.logoBottom}>
+        <ThemeScope theme={themes.dark}>
+          <BrandLogo size={40} />
+        </ThemeScope>
       </View>
     </View>
   );
@@ -380,43 +391,34 @@ const styles = StyleSheet.create({
   stage: {
     flex: 1,
     justifyContent: 'center',
-    alignItems: 'center',
-    gap: spacing[2],
+    gap: spacing[6],
   },
-  taglineClip: {
-    width: '100%',
-    overflow: 'hidden',
-    paddingVertical: spacing[1],
+  statements: {
+    gap: spacing[8],
   },
-  taglineRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'baseline',
-    gap: spacing[2],
+  statement: {
+    alignItems: 'flex-start',
   },
-  tagline: {
+  statementRight: {
+    alignItems: 'flex-end',
+  },
+  statementLine: {
     fontFamily: fontFamilies.display.bold,
     color: PAPER,
-    letterSpacing: -0.4,
+    letterSpacing: -1,
+    textAlign: 'left',
   },
-  ownRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'baseline',
-    gap: spacing[2],
-  },
-  own: {
-    fontFamily: fontFamilies.display.bold,
-    letterSpacing: -0.2,
-  },
-  logo: {
-    marginTop: spacing[6],
+  lime: {
+    color: LIME,
   },
   accentLine: {
-    marginTop: spacing[6],
     width: '100%',
     height: 4,
     backgroundColor: LIME,
+  },
+  logoBottom: {
+    alignItems: 'center',
+    paddingTop: spacing[4],
   },
   choiceContent: {
     flexGrow: 1,
