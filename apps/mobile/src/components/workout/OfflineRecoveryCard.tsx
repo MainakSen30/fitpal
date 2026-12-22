@@ -128,7 +128,7 @@ export function OfflineRecoveryCard({ readOnly }: { readOnly: boolean }) {
           : ""}
       </Text>
       {unavailable ? (
-        <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+        <Text variant="bodySmall" style={{ color: colors.stateDangerText }}>
           Biometric authentication isn&apos;t available on this device, so
           offline recovery can&apos;t be enabled.
         </Text>
