@@ -223,3 +223,31 @@ describe("layout, motion and progress tokens", () => {
     expect(clampProgress(Number.POSITIVE_INFINITY)).toBe(0);
   });
 });
+
+describe("text contrast", () => {
+  function luminance(hex: string): number {
+    const channels = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16) / 255);
+    const [r, g, b] = channels.map((value) =>
+      value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4,
+    );
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrast(a: string, b: string): number {
+    const [lighter, darker] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (lighter + 0.05) / (darker + 0.05);
+  }
+
+  it("keeps danger text AA-readable on every surface", () => {
+    for (const theme of [themes.light, themes.dark]) {
+      for (const surface of [
+        theme.colors.canvas,
+        theme.colors.surface1,
+        theme.colors.surface2,
+        theme.colors.surface3,
+      ]) {
+        expect(contrast(theme.colors.stateDangerText, surface)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
