@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { ReactNode } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
@@ -8,9 +8,13 @@ import {
   type ScrollViewProps,
   type StyleProp,
   type ViewStyle,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets, type Edge } from 'react-native-safe-area-context';
-import { spacing, useResponsiveLayout, useTheme } from '../../theme';
+} from "react-native";
+import {
+  SafeAreaView,
+  useSafeAreaInsets,
+  type Edge,
+} from "react-native-safe-area-context";
+import { spacing, useResponsiveLayout, useTheme } from "../../theme";
 
 export type ScreenProps = {
   children: ReactNode;
@@ -19,12 +23,12 @@ export type ScreenProps = {
   keyboardAvoiding?: boolean;
   contentContainerStyle?: StyleProp<ViewStyle>;
   style?: StyleProp<ViewStyle>;
-  scrollViewProps?: Omit<ScrollViewProps, 'style' | 'contentContainerStyle'>;
+  scrollViewProps?: Omit<ScrollViewProps, "style" | "contentContainerStyle">;
   testID?: string;
 };
 
-const SCROLL_EDGES: readonly Edge[] = ['top', 'left', 'right'];
-const STATIC_EDGES: readonly Edge[] = ['top', 'left', 'right', 'bottom'];
+const SCROLL_EDGES: readonly Edge[] = ["top", "left", "right"];
+const STATIC_EDGES: readonly Edge[] = ["top", "left", "right", "bottom"];
 
 /**
  * Screen shell for future redesigns: canvas background, safe areas, responsive
@@ -54,7 +58,11 @@ export function Screen({
   const content = scroll ? (
     <ScrollView
       style={styles.flex}
-      contentContainerStyle={[styles.scrollContent, contentStyle, contentContainerStyle]}
+      contentContainerStyle={[
+        styles.scrollContent,
+        contentStyle,
+        contentContainerStyle,
+      ]}
       keyboardShouldPersistTaps="handled"
       showsVerticalScrollIndicator={false}
       {...scrollViewProps}
@@ -62,7 +70,9 @@ export function Screen({
       {children}
     </ScrollView>
   ) : (
-    <View style={[styles.flex, contentStyle, contentContainerStyle]}>{children}</View>
+    <View style={[styles.flex, contentStyle, contentContainerStyle]}>
+      {children}
+    </View>
   );
 
   return (
@@ -74,7 +84,7 @@ export function Screen({
       {keyboardAvoiding ? (
         <KeyboardAvoidingView
           style={styles.flex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
         >
           {content}
         </KeyboardAvoidingView>
