@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -12,14 +12,16 @@ import {
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
 import { useProfileLogout, useProfileQuery } from '../../src/components/profile/useProfileData';
+import { Text } from '../../src/components/primitives';
 import { deleteAccount, profileErrorMessage } from '../../src/lib/profile';
 import { session } from '../../src/lib/session';
-import { brand, colors, radii, spacing } from '../../src/theme/tokens';
+import { borderWidths, radii, spacing, useTheme } from '../../src/theme';
 
 const valueOrNotSet = (value: string | null | undefined) => value?.trim() || 'Not set';
 
 export default function SecurityProfileScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
   const queryClient = useQueryClient();
   const query = useProfileQuery();
   const { confirm: confirmLogout, busy: logoutBusy } = useProfileLogout();
@@ -78,7 +80,7 @@ export default function SecurityProfileScreen() {
           {error ? <FeedbackBanner message={error} /> : null}
 
           <View style={styles.section}>
-            <SectionTitle title="Identity" />
+            <SectionTitle index={1} title="Identity" />
             <ProfileCard>
               <ProfileRow label="Email" value={profile.email} />
               <ProfileRow
@@ -98,9 +100,9 @@ export default function SecurityProfileScreen() {
           </View>
 
           <View style={styles.section}>
-            <SectionTitle title="Password & recovery" />
+            <SectionTitle index={2} title="Password & recovery" />
             <ProfileCard>
-              <Text style={styles.note}>
+              <Text variant="caption" tone="muted">
                 Reset your password with a one-time code sent to the verified email on your account.
               </Text>
               <ProfileActionButton
@@ -112,16 +114,18 @@ export default function SecurityProfileScreen() {
           </View>
 
           <View style={styles.section}>
-            <SectionTitle title="About" />
+            <SectionTitle index={3} title="About" />
             <ProfileCard>
               <ProfileRow label="App" value="FitPal" />
               <ProfileRow label="Version" value={appVersion} />
-              <Text style={styles.note}>Training notebook for Lifters. No unsupported links are shown.</Text>
+              <Text variant="caption" tone="muted">
+                Training notebook for Lifters. No unsupported links are shown.
+              </Text>
             </ProfileCard>
           </View>
 
           <View style={styles.section}>
-            <SectionTitle title="Session" />
+            <SectionTitle index={4} title="Session" />
             <ProfileActionButton
               title="Sign out"
               variant="secondary"
@@ -135,13 +139,19 @@ export default function SecurityProfileScreen() {
               accessibilityState={{ disabled: deleting }}
               onPress={confirmDelete}
               disabled={deleting || logoutBusy}
-              style={({ pressed }) => [styles.deleteButton, pressed && styles.pressed]}
+              style={({ pressed }) => [
+                styles.deleteButton,
+                { borderColor: colors.accentSecondary },
+                pressed && styles.pressed,
+              ]}
             >
-              <Text style={styles.deleteText}>
+              <Text variant="label" style={{ color: colors.accentSecondary }}>
                 {deleting ? 'Deleting account…' : 'Delete account'}
               </Text>
             </Pressable>
-            <Text style={styles.note}>Deleting your account permanently removes your FitPal data.</Text>
+            <Text variant="caption" tone="muted">
+              Deleting your account permanently removes your FitPal data.
+            </Text>
           </View>
         </View>
       ) : null}
@@ -150,17 +160,14 @@ export default function SecurityProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.lg },
-  section: { gap: spacing.sm },
-  note: { color: brand.cream400, fontSize: 12, lineHeight: 18 },
+  stack: { gap: spacing[6] },
+  section: { gap: spacing[3] },
   deleteButton: {
     minHeight: 48,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: colors.error,
+    borderRadius: radii.none,
+    borderWidth: borderWidths.control,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  deleteText: { color: colors.error, fontSize: 15, fontWeight: '600' },
-  pressed: { opacity: 0.78 },
+  pressed: { opacity: 0.7 },
 });
