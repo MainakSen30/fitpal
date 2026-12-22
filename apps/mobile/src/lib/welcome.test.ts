@@ -6,6 +6,7 @@ import {
   loadWelcomeCompletion,
   parseWelcomeCompletion,
   persistWelcomeCompletion,
+  removeWelcomeCompletion,
   resolveWelcomePhase,
   type WelcomeStorage,
 } from './welcome';
@@ -19,6 +20,9 @@ function memoryStorage(initial: Record<string, string> = {}) {
     },
     async setItem(key: string, value: string) {
       data[key] = value;
+    },
+    async removeItem(key: string) {
+      delete data[key];
     },
   } satisfies WelcomeStorage & { data: Record<string, string> };
 }
@@ -41,6 +45,26 @@ describe('welcome completion persistence', () => {
     expect(parseWelcomeCompletion('false')).toBe(false);
     expect(parseWelcomeCompletion('1')).toBe(false);
     expect(parseWelcomeCompletion(null)).toBe(false);
+  });
+
+  it('clears only the welcome key for a development replay', async () => {
+    const storage = memoryStorage({
+      [WELCOME_STORAGE_KEY]: 'true',
+      'fitpal-theme': 'dark',
+    });
+    expect(await removeWelcomeCompletion(storage)).toBe(true);
+    expect(storage.data[WELCOME_STORAGE_KEY]).toBeUndefined();
+    expect(storage.data['fitpal-theme']).toBe('dark');
+  });
+
+  it('cannot remove without a removeItem capability', async () => {
+    const storage: WelcomeStorage = {
+      async getItem() {
+        return 'true';
+      },
+      async setItem() {},
+    };
+    expect(await removeWelcomeCompletion(storage)).toBe(false);
   });
 
   it('falls back to completed when storage cannot be read so startup never blocks', async () => {
