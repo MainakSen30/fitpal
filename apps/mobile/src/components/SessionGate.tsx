@@ -1,14 +1,10 @@
 import React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "expo-router";
-import { RotateCcw } from "lucide-react-native";
-import { Alert, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { AppBackground } from "./ui/AppBackground";
+import { CloudOff, RotateCcw, ShieldAlert } from "lucide-react-native";
+import { ActivityIndicator, Alert, StyleSheet, View } from "react-native";
+import { Button, Heading, Screen, Surface, Text } from "./primitives";
 import { BrandLogo } from "./ui/BrandLogo";
-import { GlassCard } from "./ui/GlassCard";
-import { GradientText } from "./ui/GradientText";
-import { PrimaryButton } from "./ui/PrimaryButton";
 import { canEnterOfflineRecovery } from "../lib/offline-recovery-session";
 import { profileLogoutService } from "../lib/profileLogout";
 import {
@@ -17,7 +13,7 @@ import {
   useSessionSnapshot,
   type SessionErrorReason,
 } from "../lib/session";
-import { colors, glow, radii, spacing } from "../theme/tokens";
+import { borderWidths, hardShadow, radii, spacing, useTheme } from "../theme";
 import { OfflineWorkoutScreen } from "./offline/OfflineWorkoutScreen";
 
 const ERROR_COPY: Record<
@@ -65,56 +61,64 @@ const UNRESOLVED_COPY = {
 } as const;
 
 function GateLoading() {
+  const { colors } = useTheme();
   return (
-    <View style={styles.splash} testID="session-gate-loading">
-      <AppBackground />
-      <View style={styles.splashInner}>
-        <BrandLogo size={48} />
+    <Screen
+      scroll={false}
+      testID="session-gate-loading"
+      contentContainerStyle={styles.centered}
+    >
+      <BrandLogo size={48} />
+      <View style={styles.loadingRow}>
+        <ActivityIndicator size="small" color={colors.textPrimary} />
+        <Text variant="label" tone="muted">
+          Checking your session
+        </Text>
       </View>
-    </View>
+    </Screen>
   );
 }
 
-function GateErrorCard({
+function GateCard({
+  icon,
   title,
   message,
-  onRetry,
-  primaryTitle = "Try Again",
+  children,
   testID,
-  secondaryTitle,
-  onSecondary,
 }: {
+  icon: React.ReactNode;
   title: string;
   message: string;
-  onRetry: () => void | Promise<void>;
-  primaryTitle?: string;
+  children: React.ReactNode;
   testID: string;
-  secondaryTitle?: string;
-  onSecondary?: () => void | Promise<void>;
 }) {
+  const { colors } = useTheme();
   return (
-    <SafeAreaView style={styles.safe} testID={testID}>
-      <AppBackground />
-      <View style={styles.errorContent}>
-        <GlassCard accent style={styles.errorCard}>
-          <GradientText style={styles.title}>{title}</GradientText>
-          <Text style={styles.message}>{message}</Text>
-          <PrimaryButton
-            title={primaryTitle}
-            icon={<RotateCcw size={16} color="#ffffff" strokeWidth={2} />}
-            onPress={() => void onRetry()}
-            style={styles.retry}
-          />
-          {secondaryTitle && onSecondary ? (
-            <PrimaryButton
-              title={secondaryTitle}
-              onPress={() => void onSecondary()}
-              style={styles.secondaryAction}
-            />
-          ) : null}
-        </GlassCard>
-      </View>
-    </SafeAreaView>
+    <Screen
+      scroll={false}
+      testID={testID}
+      contentContainerStyle={styles.centered}
+    >
+      <Surface style={styles.card} shadow="lg">
+        <View
+          style={[
+            styles.iconBox,
+            {
+              backgroundColor: colors.accentHighlight,
+              borderColor: colors.borderStrong,
+            },
+            hardShadow("sm", colors.shadow),
+          ]}
+        >
+          {icon}
+        </View>
+        <Heading variant="title">{title}</Heading>
+        <Text variant="body" tone="secondary">
+          {message}
+        </Text>
+        <View style={styles.actions}>{children}</View>
+      </Surface>
+    </Screen>
   );
 }
 
@@ -122,6 +126,7 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const state = useSessionSnapshot();
   const queryClient = useQueryClient();
   const router = useRouter();
+  const { colors } = useTheme();
   const [signingOut, setSigningOut] = React.useState(false);
 
   React.useEffect(() => {
@@ -179,7 +184,11 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
       session.logoutCompleted();
       queryClient.clear();
       // If the auth Stack is already mounted this navigates immediately; otherwise index redirects on mount.
-      try { router.replace("/(auth)/login"); } catch { /* Stack mounts via unauthenticated gate */ }
+      try {
+        router.replace("/(auth)/login");
+      } catch {
+        /* Stack mounts via unauthenticated gate */
+      }
     } finally {
       setSigningOut(false);
     }
@@ -197,36 +206,59 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
     }
     const copy = ERROR_COPY[boundary.reason];
     return (
-      <GateErrorCard
+      <GateCard
         testID="session-gate-error"
+        icon={
+          <CloudOff
+            size={24}
+            color={colors.onAccentHighlight}
+            strokeWidth={1.5}
+          />
+        }
         title={copy.title}
         message={copy.message}
-        onRetry={retry}
-      />
+      >
+        <Button
+          title="Try Again"
+          fullWidth
+          icon={
+            <RotateCcw
+              size={18}
+              color={colors.onAccentPrimary}
+              strokeWidth={1.5}
+            />
+          }
+          onPress={() => void retry()}
+        />
+      </GateCard>
     );
   }
 
   // Known unverified identity: no product navigation, no offline recovery, no resend/verify flow (Phase 4.1C).
   if (boundary.kind === "restricted") {
     return (
-      <SafeAreaView style={styles.safe} testID="session-gate-restricted">
-        <AppBackground />
-        <View style={styles.errorContent}>
-          <GlassCard accent style={styles.errorCard}>
-            <GradientText style={styles.title}>Verify your email</GradientText>
-            <Text style={styles.message}>
-              {boundary.email
-                ? `Verify ${boundary.email} before using FitPal. This keeps your account secure.`
-                : "Verify your email address before using FitPal. This keeps your account secure."}
-            </Text>
-            <PrimaryButton
-              title={signingOut ? "Signing out..." : "Sign out"}
-              onPress={() => void signOut()}
-              style={styles.retry}
-            />
-          </GlassCard>
-        </View>
-      </SafeAreaView>
+      <GateCard
+        testID="session-gate-restricted"
+        icon={
+          <ShieldAlert
+            size={24}
+            color={colors.onAccentHighlight}
+            strokeWidth={1.5}
+          />
+        }
+        title="Verify your email"
+        message={
+          boundary.email
+            ? `Verify ${boundary.email} before using FitPal. This keeps your account secure.`
+            : "Verify your email address before using FitPal. This keeps your account secure."
+        }
+      >
+        <Button
+          title={signingOut ? "Signing out..." : "Sign out"}
+          fullWidth
+          onPress={() => void signOut()}
+        />
+      </GateCard>
     );
   }
 
@@ -235,68 +267,89 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   if (boundary.kind === "unresolved") {
     const copy = UNRESOLVED_COPY[boundary.reason];
     return (
-      <GateErrorCard
+      <GateCard
         testID="session-gate-unresolved"
+        icon={
+          <CloudOff
+            size={24}
+            color={colors.onAccentHighlight}
+            strokeWidth={1.5}
+          />
+        }
         title={copy.title}
         message={copy.message}
-        onRetry={retry}
-        secondaryTitle={signingOut ? "Signing out..." : "Sign out"}
-        onSecondary={signOut}
-      />
+      >
+        <Button
+          title="Try Again"
+          fullWidth
+          icon={
+            <RotateCcw
+              size={18}
+              color={colors.onAccentPrimary}
+              strokeWidth={1.5}
+            />
+          }
+          onPress={() => void retry()}
+        />
+        <Button
+          title={signingOut ? "Signing out..." : "Sign out"}
+          variant="secondary"
+          fullWidth
+          onPress={() => void signOut()}
+        />
+      </GateCard>
     );
   }
 
   // Only verified sessions mount the product navigation tree.
   if (boundary.kind === "verified") {
-    return <View style={styles.content} testID="session-gate-product">{children}</View>;
+    return (
+      <View style={styles.content} testID="session-gate-product">
+        {children}
+      </View>
+    );
   }
 
   // Unauthenticated: render the navigation tree so auth routes are reachable.
-  return <View style={styles.content} testID="session-gate-unauthenticated">{children}</View>;
+  return (
+    <View style={styles.content} testID="session-gate-unauthenticated">
+      {children}
+    </View>
+  );
 }
 
 const styles = StyleSheet.create({
   content: {
     flex: 1,
   },
-  splash: {
+  centered: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+    gap: spacing[6],
   },
-  splashInner: {
+  loadingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing[2],
+  },
+  card: {
+    width: "100%",
+    maxWidth: 440,
+    alignSelf: "center",
+    padding: spacing[6],
+    gap: spacing[4],
+  },
+  iconBox: {
+    width: 48,
+    height: 48,
     alignItems: "center",
     justifyContent: "center",
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
   },
-  safe: {
-    flex: 1,
-  },
-  errorContent: {
-    flex: 1,
-    justifyContent: "center",
-    paddingHorizontal: spacing.lg,
-  },
-  errorCard: {
-    padding: spacing.lg,
-    gap: spacing.sm,
-    ...glow.card,
-  },
-  title: {
-    fontSize: 24,
-    fontWeight: "700",
-    letterSpacing: -0.4,
-  },
-  message: {
-    color: colors.textMuted,
-    fontSize: 15,
-    lineHeight: 21,
-  },
-  retry: {
-    marginTop: spacing.md,
-    borderRadius: radii.xl,
-  },
-  secondaryAction: {
-    marginTop: spacing.xs,
-    borderRadius: radii.xl,
+  actions: {
+    gap: spacing[3],
+    marginTop: spacing[2],
   },
 });
