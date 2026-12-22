@@ -145,7 +145,7 @@ export default function SecurityProfileScreen() {
                 pressed && styles.pressed,
               ]}
             >
-              <Text variant="label" style={{ color: colors.accentSecondary }}>
+              <Text variant="label" style={{ color: colors.stateDangerText }}>
                 {deleting ? 'Deleting account…' : 'Delete account'}
               </Text>
             </Pressable>
