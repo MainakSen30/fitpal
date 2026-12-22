@@ -63,7 +63,22 @@ export type HeadingProps = Omit<AppTextProps, 'variant'> & {
   variant?: HeadingVariant;
 };
 
-/** Heading primitive with the platform header accessibility role. */
-export function Heading({ variant = 'headline', ...rest }: HeadingProps) {
-  return <Text accessibilityRole="header" variant={variant} {...rest} />;
+/**
+ * Heading primitive with the platform header accessibility role. Display type
+ * is capped so accessibility text sizes cannot break short words or push every
+ * control off screen; body text still scales fully.
+ */
+export function Heading({
+  variant = 'headline',
+  maxFontSizeMultiplier = 1.5,
+  ...rest
+}: HeadingProps) {
+  return (
+    <Text
+      accessibilityRole="header"
+      variant={variant}
+      maxFontSizeMultiplier={maxFontSizeMultiplier}
+      {...rest}
+    />
+  );
 }
