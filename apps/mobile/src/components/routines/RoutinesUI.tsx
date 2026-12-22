@@ -53,7 +53,7 @@ function SmallAction({
       {icon}
       <Text
         variant="label"
-        style={destructive ? { color: colors.accentSecondary } : undefined}
+        style={destructive ? { color: colors.stateDangerText } : undefined}
       >
         {label}
       </Text>
@@ -284,7 +284,7 @@ export function ExerciseEntry({
         {matchedExisting ? 'Uses an existing exercise' : 'Adds a custom exercise'}
       </Text>
       {error ? (
-        <Text accessibilityLiveRegion="polite" variant="bodySmall" style={{ color: colors.accentSecondary }}>
+        <Text accessibilityLiveRegion="polite" variant="bodySmall" style={{ color: colors.stateDangerText }}>
           {error}
         </Text>
       ) : null}
