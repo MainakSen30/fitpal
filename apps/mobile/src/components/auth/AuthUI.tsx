@@ -1,69 +1,67 @@
 import type React from "react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
-  Animated,
-  Easing,
   FlatList,
   KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
-  Text,
-  TextInput,
-  TouchableOpacity,
   View,
   type TextInputInstance,
   type TextInputProps,
   type ViewStyle,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { StatusBar } from "expo-status-bar";
 import { Link, type Href } from "expo-router";
 import { ChevronDown, Eye, EyeOff } from "lucide-react-native";
-import Svg, { Path } from "react-native-svg";
 import {
   countries,
   findCountryByCode,
   type Country,
 } from "../../lib/countries";
-import { authColors, spacing } from "../../theme/tokens";
+import {
+  borderWidths,
+  componentSizes,
+  fontFamilies,
+  hardShadow,
+  radii,
+  spacing,
+  useReducedMotion,
+  useTheme,
+} from "../../theme";
+import { Button, Divider, Heading, Input, Screen, Text } from "../primitives";
+import { BrandLogo } from "../ui/BrandLogo";
 
 export function AuthScreen({ children }: { children: React.ReactNode }) {
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <StatusBar style="light" />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        style={styles.keyboard}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scroll}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.content}>{children}</View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+    <Screen
+      keyboardAvoiding
+      contentContainerStyle={styles.screenContent}
+      scrollViewProps={{ keyboardDismissMode: "on-drag" }}
+    >
+      <View style={styles.content}>{children}</View>
+    </Screen>
   );
 }
 
 export function AuthBrand() {
+  return <BrandLogo size={36} />;
+}
+
+export function AuthLoading({ label = "Loading" }: { label?: string }) {
+  const { colors } = useTheme();
   return (
-    <View style={styles.brand}>
-      <View style={styles.mark}>
-        <Svg width={16} height={16} viewBox="0 0 24 24">
-          <Path
-            fill={authColors.ink}
-            d="M12.22 2.05c-.32-.23-.74-.23-1.06-.01C9.62 3.12 6.54 5.72 6.54 9.9c0 2.22.89 3.82 1.83 4.96.22.27.18.66-.08.88-.26.21-.65.18-.87-.09-1.12-1.35-2.08-3.21-2.08-5.75 0-.41-.42-.69-.8-.54C3.65 9.77 2 12.3 2 15.17 2 20.04 6.03 24 11 24c5.52 0 10-4.48 10-10 0-4.83-2.88-8.99-6.9-10.95-.38-.19-.83.05-.88.47-.11.96-.54 2.21-1.46 3.11-.27.26-.71.22-.92-.09-.2-.3-.15-.71.12-.96.9-1.03 1.26-2.31 1.26-3.53 0-.01 0 0 0 0z"
-          />
-        </Svg>
-      </View>
-      <Text style={styles.wordmark}>FitPal</Text>
+    <View
+      style={styles.loading}
+      accessibilityRole="progressbar"
+      accessibilityLabel={label}
+    >
+      <ActivityIndicator size="small" color={colors.textPrimary} />
+      <Text variant="bodySmall" tone="secondary">
+        {label}
+      </Text>
     </View>
   );
 }
@@ -74,8 +72,10 @@ export function AuthHeading({
 }: { title: string; subtitle: string }) {
   return (
     <View style={styles.heading}>
-      <Text style={styles.title}>{title}</Text>
-      <Text style={styles.subtitle}>{subtitle}</Text>
+      <Heading variant="headline">{title}</Heading>
+      <Text variant="body" tone="secondary" style={styles.subtitle}>
+        {subtitle}
+      </Text>
     </View>
   );
 }
@@ -115,47 +115,25 @@ export function AuthField({
   leftAccessory,
   rightAccessory,
 }: AuthFieldProps) {
-  const [focused, setFocused] = useState(false);
-
   return (
-    <View style={styles.field}>
-      <Text style={styles.label}>{label}</Text>
-      <View
-        style={[
-          styles.inputShell,
-          focused && styles.inputShellFocused,
-          error && styles.inputShellError,
-        ]}
-      >
-        {leftAccessory}
-        <TextInput
-          ref={inputRef}
-          style={[
-            styles.input,
-            leftAccessory ? styles.inputWithLeftAccessory : null,
-            rightAccessory ? styles.inputWithAccessory : null,
-          ]}
-          value={value}
-          onChangeText={onChangeText}
-          onBlur={() => {
-            setFocused(false);
-            onBlur?.();
-          }}
-          onFocus={() => setFocused(true)}
-          placeholder={placeholder}
-          placeholderTextColor={authColors.muted}
-          keyboardType={keyboardType}
-          autoCapitalize={autoCapitalize}
-          autoComplete={autoComplete}
-          returnKeyType={returnKeyType}
-          onSubmitEditing={onSubmitEditing}
-          secureTextEntry={secureTextEntry}
-          accessibilityLabel={error ? `${label}, ${error}` : label}
-        />
-        {rightAccessory}
-      </View>
-      {error && <Text style={styles.error}>{error}</Text>}
-    </View>
+    <Input
+      label={label}
+      value={value}
+      onChangeText={onChangeText}
+      onBlur={onBlur}
+      placeholder={placeholder}
+      keyboardType={keyboardType}
+      autoCapitalize={autoCapitalize}
+      autoComplete={autoComplete}
+      returnKeyType={returnKeyType}
+      onSubmitEditing={onSubmitEditing}
+      inputRef={inputRef}
+      error={error}
+      secureTextEntry={secureTextEntry}
+      leftAccessory={leftAccessory}
+      rightAccessory={rightAccessory}
+      autoCorrect={false}
+    />
   );
 }
 
@@ -166,6 +144,7 @@ export function AuthPasswordField({
   label?: string;
 }) {
   const [visible, setVisible] = useState(false);
+  const { colors } = useTheme();
 
   return (
     <AuthField
@@ -173,20 +152,19 @@ export function AuthPasswordField({
       label={label}
       secureTextEntry={!visible}
       rightAccessory={
-        <TouchableOpacity
+        <Pressable
           style={styles.eyeButton}
-          activeOpacity={0.7}
           hitSlop={8}
           accessibilityRole="button"
           accessibilityLabel={visible ? "Hide password" : "Show password"}
           onPress={() => setVisible((current) => !current)}
         >
           {visible ? (
-            <EyeOff size={20} color={authColors.ink} strokeWidth={1.5} />
+            <EyeOff size={18} color={colors.textSecondary} strokeWidth={1.5} />
           ) : (
-            <Eye size={20} color={authColors.ink} strokeWidth={1.5} />
+            <Eye size={18} color={colors.textSecondary} strokeWidth={1.5} />
           )}
-        </TouchableOpacity>
+        </Pressable>
       }
     />
   );
@@ -211,14 +189,11 @@ export function AuthPhoneField({
   onSubmitEditing?: TextInputProps["onSubmitEditing"];
   error?: string;
 }) {
+  const { colors } = useTheme();
+  const reduceMotion = useReducedMotion();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [reduceMotion, setReduceMotion] = useState(false);
   const selected = findCountryByCode(countryCode);
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-  }, []);
 
   const filteredCountries = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -238,47 +213,53 @@ export function AuthPhoneField({
   };
 
   return (
-    <View style={styles.field}>
-      <Text style={styles.label}>Phone</Text>
-      <View style={[styles.inputShell, error && styles.inputShellError]}>
-        <TouchableOpacity
-          activeOpacity={0.7}
-          accessibilityRole="button"
-          accessibilityLabel={
-            selected
-              ? `Country ${selected.name}, calling code ${selected.dialCode}. Change country`
-              : "Choose your country"
-          }
-          onPress={() => setPickerOpen(true)}
-          style={styles.countryButton}
-        >
-          <Text style={styles.countryButtonText}>
-            {selected ? `${selected.code} ${selected.dialCode}` : "Country"}
-          </Text>
-          <ChevronDown
-            size={16}
-            color={authColors.secondary}
-            strokeWidth={1.5}
-          />
-        </TouchableOpacity>
-        <View style={styles.countryDivider} />
-        <TextInput
-          ref={inputRef}
-          style={styles.phoneInput}
-          value={phone}
-          onChangeText={(value) => onPhoneChange(value.replace(/\D/g, ""))}
-          onBlur={onBlur}
-          placeholder={selected ? "Phone number" : "Choose country first"}
-          placeholderTextColor={authColors.muted}
-          keyboardType="phone-pad"
-          autoComplete="tel-national"
-          returnKeyType="next"
-          onSubmitEditing={onSubmitEditing}
-          editable={Boolean(selected)}
-          accessibilityLabel={error ? `Phone number, ${error}` : "Phone number"}
-        />
-      </View>
-      {error && <Text style={styles.error}>{error}</Text>}
+    <>
+      <Input
+        label="Phone"
+        accessibilityLabel={error ? `Phone, ${error}` : "Phone"}
+        value={phone}
+        onChangeText={(value) => onPhoneChange(value.replace(/\D/g, ""))}
+        onBlur={onBlur}
+        placeholder={selected ? "Phone number" : "Choose country first"}
+        keyboardType="phone-pad"
+        autoComplete="tel-national"
+        returnKeyType="next"
+        onSubmitEditing={onSubmitEditing}
+        inputRef={inputRef}
+        editable={Boolean(selected)}
+        error={error}
+        autoCorrect={false}
+        leftAccessory={
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                selected
+                  ? `Country ${selected.name}, calling code ${selected.dialCode}. Change country`
+                  : "Choose your country"
+              }
+              onPress={() => setPickerOpen(true)}
+              style={styles.countryButton}
+            >
+              <Text variant="label">
+                {selected ? `${selected.code} ${selected.dialCode}` : "Country"}
+              </Text>
+              <ChevronDown
+                size={18}
+                color={colors.textSecondary}
+                strokeWidth={1.5}
+              />
+            </Pressable>
+            <Divider
+              orientation="vertical"
+              style={[
+                styles.countryDivider,
+                { backgroundColor: colors.divider },
+              ]}
+            />
+          </>
+        }
+      />
 
       <Modal
         visible={pickerOpen}
@@ -286,79 +267,100 @@ export function AuthPhoneField({
         onRequestClose={() => setPickerOpen(false)}
         transparent
       >
-        <SafeAreaView style={styles.pickerBackdrop}>
+        <SafeAreaView
+          style={[styles.pickerBackdrop, { backgroundColor: colors.overlay }]}
+          edges={["top", "bottom"]}
+        >
           <KeyboardAvoidingView
             behavior={Platform.OS === "ios" ? "padding" : "height"}
             style={styles.pickerShell}
           >
-            <View style={styles.pickerHeader}>
-              <Text style={styles.pickerTitle}>Choose country</Text>
-              <TouchableOpacity
-                activeOpacity={0.7}
-                accessibilityRole="button"
-                onPress={() => setPickerOpen(false)}
-                style={styles.pickerDoneButton}
-              >
-                <Text style={styles.pickerDone}>Done</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.pickerSearchShell}>
-              <TextInput
+            <View
+              style={[
+                styles.pickerSheet,
+                {
+                  backgroundColor: colors.surface1,
+                  borderColor: colors.borderStrong,
+                },
+              ]}
+            >
+              <View style={styles.pickerHeader}>
+                <Heading variant="subtitle">Choose country</Heading>
+                <Pressable
+                  accessibilityRole="button"
+                  hitSlop={8}
+                  onPress={() => setPickerOpen(false)}
+                  style={styles.pickerDoneButton}
+                >
+                  <Text variant="label" tone="link">
+                    Done
+                  </Text>
+                </Pressable>
+              </View>
+              <Input
                 autoFocus
                 autoCapitalize="none"
                 autoCorrect={false}
                 value={query}
                 onChangeText={setQuery}
                 placeholder="Search country or code"
-                placeholderTextColor={authColors.muted}
                 returnKeyType="search"
-                style={styles.pickerSearch}
                 accessibilityLabel="Search countries"
+                containerStyle={styles.pickerSearch}
+              />
+              <FlatList
+                data={filteredCountries}
+                keyExtractor={(item) => item.code}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.pickerList}
+                renderItem={({ item }) => {
+                  const active = item.code === countryCode;
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => chooseCountry(item)}
+                      style={({ pressed }) => [
+                        styles.countryRow,
+                        {
+                          borderBottomColor: colors.divider,
+                          backgroundColor: active
+                            ? colors.surface2
+                            : "transparent",
+                        },
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text
+                        variant="body"
+                        tone={active ? "primary" : "secondary"}
+                      >
+                        {item.name}
+                      </Text>
+                      <Text
+                        variant="bodySmall"
+                        tone={active ? "primary" : "muted"}
+                      >
+                        {item.dialCode}
+                      </Text>
+                    </Pressable>
+                  );
+                }}
+                ListEmptyComponent={
+                  <Text
+                    variant="bodySmall"
+                    tone="muted"
+                    style={styles.pickerEmpty}
+                  >
+                    No countries found
+                  </Text>
+                }
               />
             </View>
-            <FlatList
-              data={filteredCountries}
-              keyExtractor={(item) => item.code}
-              keyboardShouldPersistTaps="handled"
-              renderItem={({ item }) => (
-                <TouchableOpacity
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: item.code === countryCode }}
-                  onPress={() => chooseCountry(item)}
-                  style={[
-                    styles.countryRow,
-                    item.code === countryCode && styles.countryRowSelected,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.countryRowName,
-                      item.code === countryCode &&
-                        styles.countryRowTextSelected,
-                    ]}
-                  >
-                    {item.name}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.countryRowDial,
-                      item.code === countryCode &&
-                        styles.countryRowTextSelected,
-                    ]}
-                  >
-                    {item.dialCode}
-                  </Text>
-                </TouchableOpacity>
-              )}
-              ListEmptyComponent={
-                <Text style={styles.pickerEmpty}>No countries found</Text>
-              }
-            />
           </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
-    </View>
+    </>
   );
 }
 
@@ -381,70 +383,28 @@ export function AuthButton({
   icon,
   style,
 }: AuthButtonProps) {
-  const scale = useRef(new Animated.Value(1)).current;
-  const [reduceMotion, setReduceMotion] = useState(false);
-  const isDisabled = disabled || loading;
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-  }, []);
-
-  const animateTo = (toValue: number) => {
-    if (reduceMotion) return;
-    Animated.timing(scale, {
-      toValue,
-      duration: 140,
-      easing: Easing.out(Easing.cubic),
-      useNativeDriver: true,
-    }).start();
-  };
-
   return (
-    <Animated.View
-      style={[style, { transform: [{ scale: reduceMotion ? 1 : scale }] }]}
-    >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ disabled: isDisabled, busy: loading }}
-        disabled={isDisabled}
-        onPress={onPress}
-        onPressIn={() => animateTo(0.98)}
-        onPressOut={() => animateTo(1)}
-        style={({ pressed }) => [
-          styles.button,
-          variant === "primary" ? styles.primaryButton : styles.secondaryButton,
-          pressed && !isDisabled && styles.pressedButton,
-          isDisabled && styles.disabledButton,
-        ]}
-      >
-        {icon}
-        {loading ? (
-          <ActivityIndicator
-            color={
-              variant === "primary" ? authColors.background : authColors.ink
-            }
-          />
-        ) : (
-          <Text
-            style={[
-              styles.buttonTitle,
-              variant === "secondary" && styles.secondaryTitle,
-            ]}
-          >
-            {title}
-          </Text>
-        )}
-      </Pressable>
-    </Animated.View>
+    <Button
+      title={title}
+      onPress={onPress}
+      loading={loading}
+      disabled={disabled}
+      variant={variant}
+      icon={icon}
+      fullWidth
+      style={style}
+    />
   );
 }
 
 export function AuthDivider() {
   return (
     <View style={styles.divider}>
-      <View style={styles.dividerLine} />
-      <Text style={styles.dividerText}>or</Text>
-      <View style={styles.dividerLine} />
+      <Divider style={styles.dividerLine} />
+      <Text variant="label" tone="muted">
+        or
+      </Text>
+      <Divider style={styles.dividerLine} />
     </View>
   );
 }
@@ -458,16 +418,22 @@ export function AuthTextButton({
   onPress?: () => void;
   href?: Href;
 }) {
+  const { colors } = useTheme();
   const button = (
-    <TouchableOpacity
-      activeOpacity={0.7}
+    <Pressable
       hitSlop={8}
       accessibilityRole="button"
       onPress={onPress}
-      style={styles.textButton}
+      style={({ pressed }) => [styles.textButton, pressed && styles.pressed]}
     >
-      <Text style={styles.link}>{label}</Text>
-    </TouchableOpacity>
+      <Text
+        variant="bodySmall"
+        tone="link"
+        style={[styles.link, { textDecorationColor: colors.link }]}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
   return href ? (
     <Link href={href} asChild>
@@ -487,17 +453,26 @@ export function AuthFooter({
   action: string;
   href: Href;
 }) {
+  const { colors } = useTheme();
   return (
     <View style={styles.footer}>
-      <Text style={styles.footerPrompt}>{prompt} </Text>
+      <Text variant="bodySmall" tone="secondary">
+        {prompt}
+      </Text>
       <Link href={href} asChild>
-        <TouchableOpacity
-          activeOpacity={0.7}
+        <Pressable
           hitSlop={8}
           accessibilityRole="link"
+          style={({ pressed }) => pressed && styles.pressed}
         >
-          <Text style={styles.link}>{action}</Text>
-        </TouchableOpacity>
+          <Text
+            variant="bodySmall"
+            tone="link"
+            style={[styles.link, { textDecorationColor: colors.link }]}
+          >
+            {action}
+          </Text>
+        </Pressable>
       </Link>
     </View>
   );
@@ -510,376 +485,176 @@ export function AuthChannelChoice({
   value: "email" | "sms";
   onChange: (channel: "email" | "sms") => void;
 }) {
+  const { colors } = useTheme();
   return (
     <View style={styles.field}>
-      <Text style={styles.label}>Verify code via</Text>
+      <Text variant="label">Verify code via</Text>
       <View style={styles.choiceRow}>
-        {(["email", "sms"] as const).map((channel) => (
-          <TouchableOpacity
-            key={channel}
-            activeOpacity={0.7}
-            accessibilityRole="button"
-            accessibilityState={{ selected: value === channel }}
-            onPress={() => onChange(channel)}
-            style={[styles.choice, value === channel && styles.choiceSelected]}
-          >
-            <Text
-              style={[
-                styles.choiceText,
-                value === channel && styles.choiceTextSelected,
+        {(["email", "sms"] as const).map((channel) => {
+          const active = value === channel;
+          return (
+            <Pressable
+              key={channel}
+              accessibilityRole="button"
+              accessibilityState={{ selected: active }}
+              onPress={() => onChange(channel)}
+              style={({ pressed }) => [
+                styles.choice,
+                {
+                  backgroundColor: active
+                    ? colors.accentPrimary
+                    : colors.surface1,
+                  borderColor: colors.borderStrong,
+                },
+                active ? hardShadow("sm", colors.shadow) : null,
+                pressed && styles.pressed,
               ]}
             >
-              {channel === "email" ? "Email" : "SMS"}
-            </Text>
-          </TouchableOpacity>
-        ))}
+              <Text
+                variant="label"
+                style={{
+                  color: active ? colors.onAccentPrimary : colors.textSecondary,
+                }}
+              >
+                {channel === "email" ? "Email" : "SMS"}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: authColors.background,
-  },
-  keyboard: {
-    flex: 1,
-  },
-  scroll: {
+  screenContent: {
     flexGrow: 1,
+    paddingTop: spacing[6],
   },
   content: {
     width: "100%",
     maxWidth: 440,
     alignSelf: "center",
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.xl,
-    paddingBottom: spacing.xl,
+    paddingBottom: spacing[8],
   },
-  brand: {
+  loading: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.md,
-  },
-  mark: {
-    width: 32,
-    height: 32,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: authColors.hairline,
-    backgroundColor: authColors.wine700,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  wordmark: {
-    color: authColors.ink,
-    fontSize: 24,
-    fontWeight: "500",
-    letterSpacing: -0.4,
-    textShadowColor: authColors.bevelDark,
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 1,
+    gap: spacing[2],
+    marginTop: spacing[8],
   },
   heading: {
-    marginTop: spacing.lg,
-  },
-  title: {
-    color: authColors.ink,
-    fontSize: 32,
-    fontWeight: "500",
-    letterSpacing: -0.6,
-    lineHeight: 38,
-    textShadowColor: authColors.bevelDark,
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 2,
+    marginTop: spacing[6],
   },
   subtitle: {
-    color: authColors.secondary,
-    fontSize: 15,
-    lineHeight: 22,
-    marginTop: spacing.sm,
+    marginTop: spacing[2],
   },
   field: {
-    gap: spacing.sm,
+    gap: spacing[2],
   },
-  label: {
-    color: authColors.secondary,
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  inputShell: {
-    flexDirection: "row",
+  eyeButton: {
+    width: componentSizes.touchTarget,
+    height: componentSizes.touchTarget,
     alignItems: "center",
-    minHeight: 52,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelDark,
-    borderLeftColor: authColors.bevelDark,
-    borderRightColor: authColors.bevelLight,
-    borderBottomColor: authColors.bevelLight,
-    backgroundColor: authColors.fieldInset,
-    shadowColor: "#000",
-    shadowOpacity: 0.22,
-    shadowRadius: 5,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 2,
-  },
-  inputShellFocused: {
-    borderTopColor: authColors.ink,
-    borderLeftColor: authColors.ink,
-    borderRightColor: authColors.ink,
-    borderBottomColor: authColors.ink,
-  },
-  inputShellError: {
-    borderTopColor: authColors.clay,
-    borderLeftColor: authColors.clay,
-    borderRightColor: authColors.clay,
-    borderBottomColor: authColors.clay,
-  },
-  input: {
-    flex: 1,
-    color: authColors.ink,
-    fontSize: 16,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
-  },
-  inputWithAccessory: {
-    paddingRight: spacing.sm,
-  },
-  inputWithLeftAccessory: {
-    paddingLeft: spacing.sm,
+    justifyContent: "center",
+    marginRight: -spacing[2],
   },
   countryButton: {
-    minHeight: 44,
+    minHeight: componentSizes.touchTarget,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    gap: 4,
-    paddingHorizontal: spacing.md,
-  },
-  countryButtonText: {
-    color: authColors.ink,
-    fontSize: 15,
-    fontWeight: "500",
+    gap: spacing[1],
+    paddingHorizontal: spacing[2],
   },
   countryDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: authColors.divider,
-  },
-  phoneInput: {
-    flex: 1,
-    color: authColors.ink,
-    fontSize: 16,
-    paddingHorizontal: spacing.md,
-    paddingVertical: 12,
+    height: spacing[6],
   },
   pickerBackdrop: {
     flex: 1,
-    backgroundColor: "rgba(0, 0, 0, 0.72)",
     justifyContent: "flex-end",
   },
   pickerShell: {
     maxHeight: "82%",
-    backgroundColor: authColors.fieldInset,
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    borderTopWidth: 1,
-    borderTopColor: authColors.bevelLight,
-    paddingBottom: spacing.md,
+  },
+  pickerSheet: {
+    borderTopWidth: borderWidths.card,
+    paddingBottom: spacing[4],
+    flexShrink: 1,
   },
   pickerHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: spacing.lg,
-    paddingTop: spacing.lg,
-    paddingBottom: spacing.md,
-  },
-  pickerTitle: {
-    color: authColors.ink,
-    fontSize: 18,
-    fontWeight: "500",
+    paddingHorizontal: spacing[6],
+    paddingTop: spacing[5],
+    paddingBottom: spacing[4],
   },
   pickerDoneButton: {
-    paddingVertical: 4,
-    paddingLeft: spacing.md,
-  },
-  pickerDone: {
-    color: authColors.clay,
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  pickerSearchShell: {
-    marginHorizontal: spacing.lg,
-    marginBottom: spacing.sm,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelDark,
-    borderLeftColor: authColors.bevelDark,
-    borderRightColor: authColors.bevelLight,
-    borderBottomColor: authColors.bevelLight,
-    backgroundColor: authColors.background,
+    minHeight: componentSizes.touchTarget,
+    justifyContent: "center",
+    paddingLeft: spacing[4],
   },
   pickerSearch: {
-    minHeight: 44,
-    paddingHorizontal: spacing.md,
-    color: authColors.ink,
-    fontSize: 15,
+    marginHorizontal: spacing[6],
+    marginBottom: spacing[3],
+  },
+  pickerList: {
+    paddingHorizontal: spacing[6],
   },
   countryRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    minHeight: 48,
-    paddingHorizontal: spacing.lg,
-  },
-  countryRowSelected: {
-    backgroundColor: authColors.field,
-  },
-  countryRowName: {
-    color: authColors.secondary,
-    fontSize: 15,
-  },
-  countryRowDial: {
-    color: authColors.muted,
-    fontSize: 14,
-  },
-  countryRowTextSelected: {
-    color: authColors.ink,
+    gap: spacing[4],
+    minHeight: componentSizes.controlHeight.md,
+    borderBottomWidth: 1,
+    paddingHorizontal: spacing[2],
   },
   pickerEmpty: {
-    color: authColors.muted,
+    paddingVertical: spacing[8],
     textAlign: "center",
-    paddingVertical: spacing.xl,
   },
-  eyeButton: {
-    width: 44,
-    height: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  error: {
-    color: authColors.clay,
-    fontSize: 13,
-    lineHeight: 18,
-  },
-  button: {
-    minHeight: 52,
-    borderRadius: 12,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    shadowColor: "#000",
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
-  },
-  primaryButton: {
-    backgroundColor: authColors.ink,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelLight,
-    borderLeftColor: authColors.bevelLight,
-    borderRightColor: authColors.bevelDark,
-    borderBottomColor: authColors.bevelDark,
-  },
-  secondaryButton: {
-    backgroundColor: authColors.field,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelLight,
-    borderLeftColor: authColors.bevelLight,
-    borderRightColor: authColors.bevelDark,
-    borderBottomColor: authColors.bevelDark,
-  },
-  pressedButton: {
-    opacity: 0.88,
-  },
-  disabledButton: {
-    opacity: 0.55,
-  },
-  buttonTitle: {
-    color: authColors.background,
-    fontSize: 16,
-    fontWeight: "500",
-  },
-  secondaryTitle: {
-    color: authColors.ink,
+  pressed: {
+    opacity: 0.7,
   },
   divider: {
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.md,
-    marginVertical: spacing.sm,
+    gap: spacing[4],
+    marginVertical: spacing[1],
   },
   dividerLine: {
     flex: 1,
-    height: 1,
-    backgroundColor: authColors.divider,
-  },
-  dividerText: {
-    color: authColors.muted,
-    fontSize: 13,
-    textShadowColor: authColors.bevelDark,
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 1,
   },
   textButton: {
     alignSelf: "flex-start",
+    minHeight: componentSizes.touchTarget,
+    justifyContent: "center",
   },
   link: {
-    color: authColors.ink,
-    fontSize: 14,
-    fontWeight: "500",
+    fontFamily: fontFamilies.body.medium,
     textDecorationLine: "underline",
-    textDecorationColor: authColors.clay,
-    textShadowColor: authColors.bevelDark,
-    textShadowOffset: { width: 0, height: 1 },
-    textShadowRadius: 1,
   },
   footer: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "center",
     alignItems: "center",
-    marginTop: spacing.lg,
-  },
-  footerPrompt: {
-    color: authColors.secondary,
-    fontSize: 14,
+    gap: spacing[1],
+    marginTop: spacing[6],
   },
   choiceRow: {
     flexDirection: "row",
-    gap: spacing.sm,
+    gap: spacing[2],
   },
   choice: {
     flex: 1,
-    minHeight: 44,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelDark,
-    borderLeftColor: authColors.bevelDark,
-    borderRightColor: authColors.bevelLight,
-    borderBottomColor: authColors.bevelLight,
-    backgroundColor: authColors.fieldInset,
+    minHeight: componentSizes.controlHeight.sm,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
     alignItems: "center",
     justifyContent: "center",
-  },
-  choiceSelected: {
-    borderTopColor: authColors.ink,
-    borderLeftColor: authColors.ink,
-    borderRightColor: authColors.ink,
-    borderBottomColor: authColors.ink,
-    backgroundColor: authColors.field,
-  },
-  choiceText: {
-    color: authColors.secondary,
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  choiceTextSelected: {
-    color: authColors.ink,
+    paddingHorizontal: spacing[3],
   },
 });
