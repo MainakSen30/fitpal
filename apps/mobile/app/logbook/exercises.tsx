@@ -1,22 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Search } from 'lucide-react-native';
+import { Divider, Input, Screen, Surface, Text } from '../../src/components/primitives';
 import {
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSkeleton,
-} from '../../src/components/dashboard/DashboardUI';
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingSkeleton,
+} from '../../src/components/training/TrainingUI';
 import { LogbookHeader } from '../../src/components/logbook/LogbookUI';
 import { deviceTimezone } from '../../src/lib/weekly-plan';
 import {
@@ -26,10 +18,11 @@ import {
   logbookKeys,
 } from '../../src/lib/logbook';
 import { useSessionSnapshot } from '../../src/lib/session';
-import { brand, radii, spacing } from '../../src/theme/tokens';
+import { spacing, useTheme } from '../../src/theme';
 
 export default function LogbookExercisesScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
@@ -47,138 +40,105 @@ export default function LogbookExercisesScreen() {
   const filtered = useMemo(() => filterExercises(exercises, query), [exercises, query]);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        <LogbookHeader
-          eyebrow="Exercise progress"
-          title="Every lift has a history."
-          description="Choose an exercise to see its sessions, careful comparisons, and trend."
-          onBack={() => router.back()}
-        />
+    <Screen contentContainerStyle={styles.scrollContent}>
+      <LogbookHeader
+        eyebrow="Exercise progress"
+        title="Every lift has a history."
+        description="Choose an exercise to see its sessions, careful comparisons, and trend."
+        onBack={() => router.back()}
+      />
 
-        <View style={styles.searchField}>
-          <Search size={16} color={brand.cream400} strokeWidth={1.8} />
-          <TextInput
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search exercises"
-            placeholderTextColor={brand.cream400}
-            autoCorrect={false}
-            accessibilityLabel="Search performed exercises"
-            style={styles.searchInput}
-          />
+      <Input
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search exercises"
+        autoCorrect={false}
+        accessibilityLabel="Search performed exercises"
+        leftAccessory={<Search size={16} color={colors.textMuted} strokeWidth={1.8} />}
+        containerStyle={styles.searchField}
+      />
+
+      {exercisesQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={64} label="Loading exercises" />
+          <TrainingSkeleton height={64} label="Loading exercises" />
         </View>
-
-        {exercisesQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={64} />
-            <DashboardSkeleton height={64} />
-          </View>
-        ) : exercisesQuery.isError && exercises.length === 0 ? (
-          <DashboardCard>
-            <DashboardErrorState
-              message={logbookErrorMessage(exercisesQuery.error)}
-              onRetry={() => void exercisesQuery.refetch()}
-            />
-          </DashboardCard>
-        ) : exercises.length === 0 ? (
-          <DashboardCard>
-            <DashboardEmptyState
-              title="No performed exercises yet"
-              description="Finish a workout and the exercises you trained will appear here."
-              actionLabel="Go to workout"
-              onAction={() => router.push('/(tabs)/workout')}
-            />
-          </DashboardCard>
-        ) : filtered.length === 0 ? (
-          <DashboardCard>
-            <Text style={styles.emptyText}>No exercise matches “{query.trim()}”.</Text>
-          </DashboardCard>
-        ) : (
-          <DashboardCard style={styles.listCard}>
-            {filtered.map((exercise) => (
+      ) : exercisesQuery.isError && exercises.length === 0 ? (
+        <Surface>
+          <TrainingErrorState
+            message={logbookErrorMessage(exercisesQuery.error)}
+            onRetry={() => void exercisesQuery.refetch()}
+          />
+        </Surface>
+      ) : exercises.length === 0 ? (
+        <Surface>
+          <TrainingEmptyState
+            title="No performed exercises yet"
+            description="Finish a workout and the exercises you trained will appear here."
+            actionLabel="Go to workout"
+            onAction={() => router.push('/(tabs)/workout')}
+          />
+        </Surface>
+      ) : filtered.length === 0 ? (
+        <Surface>
+          <Text variant="bodySmall" tone="muted">
+            No exercise matches “{query.trim()}”.
+          </Text>
+        </Surface>
+      ) : (
+        <Surface padded={false}>
+          {filtered.map((exercise, index) => (
+            <View key={exercise.id}>
+              {index > 0 ? <Divider /> : null}
               <Pressable
-                key={exercise.id}
                 accessibilityRole="button"
                 accessibilityLabel={`View history for ${exercise.name}`}
                 onPress={() => router.push(`/logbook/exercise/${exercise.id}`)}
                 style={({ pressed }) => [styles.row, pressed && styles.pressed]}
               >
-                <Text style={styles.rowLabel}>{exercise.name}</Text>
-                <ChevronRight size={16} color={brand.cream400} strokeWidth={1.8} />
+                <Text variant="label" tone="muted" style={styles.index}>
+                  {String(index + 1).padStart(2, '0')}
+                </Text>
+                <Text variant="item" style={styles.rowLabel}>
+                  {exercise.name}
+                </Text>
+                <ChevronRight size={16} color={colors.textMuted} strokeWidth={1.8} />
               </Pressable>
-            ))}
-          </DashboardCard>
-        )}
+            </View>
+          ))}
+        </Surface>
+      )}
 
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
-  },
-  stack: {
-    gap: spacing.md,
   },
   searchField: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    minHeight: 48,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    paddingHorizontal: spacing.md,
-    marginBottom: spacing.md,
+    marginBottom: spacing[4],
   },
-  searchInput: {
-    flex: 1,
-    color: brand.cream100,
-    fontSize: 14,
-    paddingVertical: spacing.sm,
-  },
-  listCard: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
+  stack: {
+    gap: spacing[4],
   },
   row: {
-    minHeight: 52,
+    minHeight: 60,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
+    gap: spacing[3],
+    paddingHorizontal: spacing[4],
+  },
+  index: {
+    width: 24,
   },
   rowLabel: {
     flex: 1,
-    color: brand.cream100,
-    fontSize: 15,
   },
   pressed: {
-    opacity: 0.78,
-  },
-  emptyText: {
-    color: brand.cream400,
-    fontSize: 13,
-    lineHeight: 20,
+    opacity: 0.7,
   },
   bottomSpacer: {
     height: 80,
