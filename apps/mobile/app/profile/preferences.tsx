@@ -1,7 +1,7 @@
-import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
-import { useQueryClient } from '@tanstack/react-query';
+import { useState } from "react";
+import { Alert, StyleSheet, Text, View } from "react-native";
+import { useRouter } from "expo-router";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ChoiceChip,
   FeedbackBanner,
@@ -10,8 +10,12 @@ import {
   ProfileField,
   ProfileScreenShell,
   SectionTitle,
-} from '../../src/components/profile/ProfileUI';
-import { useProfileDraft, useProfileQuery } from '../../src/components/profile/useProfileData';
+} from "../../src/components/profile/ProfileUI";
+import { AppearanceControl } from "../../src/components/settings/AppearanceControl";
+import {
+  useProfileDraft,
+  useProfileQuery,
+} from "../../src/components/profile/useProfileData";
 import {
   isValidTimezone,
   profileErrorMessage,
@@ -19,11 +23,11 @@ import {
   updatePreferences,
   type Profile,
   type UnitSystem,
-} from '../../src/lib/profile';
-import { dashboardKeys } from '../../src/lib/dashboard';
-import { logbookKeys } from '../../src/lib/logbook';
-import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
-import { brand, spacing } from '../../src/theme/tokens';
+} from "../../src/lib/profile";
+import { dashboardKeys } from "../../src/lib/dashboard";
+import { logbookKeys } from "../../src/lib/logbook";
+import { deviceTimezone, weeklyPlanKeys } from "../../src/lib/weekly-plan";
+import { brand, spacing } from "../../src/theme/tokens";
 
 type PreferencesDraft = { unitSystem: UnitSystem; timezone: string };
 
@@ -36,7 +40,10 @@ export default function PreferencesProfileScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const query = useProfileQuery();
-  const { draft, setDraft, reset, dirty } = useProfileDraft(query.data, toDraft);
+  const { draft, setDraft, reset, dirty } = useProfileDraft(
+    query.data,
+    toDraft,
+  );
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -59,19 +66,24 @@ export default function PreferencesProfileScreen() {
 
   function confirmDiscard() {
     if (!dirty) return;
-    Alert.alert('Discard changes?', 'Your unsaved preference edits will be lost.', [
-      { text: 'Keep editing', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: discard },
-    ]);
+    Alert.alert(
+      "Discard changes?",
+      "Your unsaved preference edits will be lost.",
+      [
+        { text: "Keep editing", style: "cancel" },
+        { text: "Discard", style: "destructive", onPress: discard },
+      ],
+    );
   }
 
   async function submit() {
     if (!draft) return;
     const nextErrors: Record<string, string> = {};
-    if (!isValidTimezone(draft.timezone)) nextErrors.timezone = 'Choose a valid IANA timezone';
+    if (!isValidTimezone(draft.timezone))
+      nextErrors.timezone = "Choose a valid IANA timezone";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
-      setFormError('Check the highlighted fields and try again.');
+      setFormError("Check the highlighted fields and try again.");
       setSuccess(null);
       return;
     }
@@ -79,17 +91,28 @@ export default function PreferencesProfileScreen() {
     setFormError(null);
     setSuccess(null);
     try {
-      const saved = await updatePreferences({ unitSystem: draft.unitSystem, timezone: draft.timezone.trim() });
+      const saved = await updatePreferences({
+        unitSystem: draft.unitSystem,
+        timezone: draft.timezone.trim(),
+      });
       if (query.userId) {
         queryClient.setQueryData(profileKeys.detail(query.userId), saved);
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: profileKeys.detail(query.userId) }),
-          queryClient.invalidateQueries({ queryKey: logbookKeys.all(query.userId) }),
-          queryClient.invalidateQueries({ queryKey: dashboardKeys.weekly(query.userId) }),
-          queryClient.invalidateQueries({ queryKey: weeklyPlanKeys.all(query.userId) }),
+          queryClient.invalidateQueries({
+            queryKey: profileKeys.detail(query.userId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: logbookKeys.all(query.userId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: dashboardKeys.weekly(query.userId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: weeklyPlanKeys.all(query.userId),
+          }),
         ]);
       }
-      setSuccess('Preferences saved.');
+      setSuccess("Preferences saved.");
     } catch (error) {
       setFormError(profileErrorMessage(error));
     } finally {
@@ -111,6 +134,7 @@ export default function PreferencesProfileScreen() {
     >
       {draft ? (
         <View style={styles.stack}>
+          <AppearanceControl />
           {success ? <FeedbackBanner message={success} tone="success" /> : null}
           {formError ? <FeedbackBanner message={formError} /> : null}
           <ProfileCard>
@@ -118,16 +142,18 @@ export default function PreferencesProfileScreen() {
             <View style={styles.chips}>
               <ChoiceChip
                 label="Metric · kg"
-                active={draft.unitSystem === 'metric'}
-                onPress={() => change({ unitSystem: 'metric' })}
+                active={draft.unitSystem === "metric"}
+                onPress={() => change({ unitSystem: "metric" })}
               />
               <ChoiceChip
                 label="Imperial · lb"
-                active={draft.unitSystem === 'imperial'}
-                onPress={() => change({ unitSystem: 'imperial' })}
+                active={draft.unitSystem === "imperial"}
+                onPress={() => change({ unitSystem: "imperial" })}
               />
             </View>
-            <Text style={styles.note}>Body weights are stored in kilograms and converted for display.</Text>
+            <Text style={styles.note}>
+              Body weights are stored in kilograms and converted for display.
+            </Text>
           </ProfileCard>
 
           <ProfileCard>
@@ -145,7 +171,9 @@ export default function PreferencesProfileScreen() {
               onPress={() => change({ timezone: deviceTimezone() })}
               disabled={saving}
             />
-            <Text style={styles.note}>{`Device reports ${deviceTimezone()}.`}</Text>
+            <Text
+              style={styles.note}
+            >{`Device reports ${deviceTimezone()}.`}</Text>
           </ProfileCard>
 
           {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
@@ -171,7 +199,12 @@ export default function PreferencesProfileScreen() {
 
 const styles = StyleSheet.create({
   stack: { gap: spacing.md },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.sm },
+  chips: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing.sm,
+    marginBottom: spacing.sm,
+  },
   note: { color: brand.cream400, fontSize: 12, lineHeight: 18 },
   dirty: { color: brand.cream400, fontSize: 12 },
   actions: { gap: spacing.sm },
