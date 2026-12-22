@@ -10,5 +10,5 @@ export {
   useTheme,
   useThemePreference,
 } from "./ThemeProvider";
-export { useReducedMotion } from "./useReducedMotion";
+export { useReducedMotion, useReducedMotionPreference } from "./useReducedMotion";
 export { useResponsiveLayout } from "./useResponsiveLayout";
