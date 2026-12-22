@@ -1,30 +1,38 @@
-import type React from 'react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import type React from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AccessibilityInfo,
   Animated,
   Easing,
   Pressable,
   StyleSheet,
-  Text,
   TextInput,
-  TouchableOpacity,
   View,
   type TextInputInstance,
-} from 'react-native';
-import { Link, type Href } from 'expo-router';
-import { ArrowLeft } from 'lucide-react-native';
-import { ScreenEntrance } from '../ui/ScreenEntrance';
-import { AuthBrand, AuthHeading, AuthScreen } from './AuthUI';
-import { authColors, spacing } from '../../theme/tokens';
-import { getOtpInputState, OTP_LENGTH, type OtpIndicatorState } from '../../lib/otp';
+} from "react-native";
+import { Link, type Href } from "expo-router";
+import { ArrowLeft } from "lucide-react-native";
+import { ScreenEntrance } from "../ui/ScreenEntrance";
+import { AuthBrand, AuthHeading, AuthScreen } from "./AuthUI";
+import {
+  borderWidths,
+  motion,
+  radii,
+  spacing,
+  useReducedMotion,
+  useTheme,
+} from "../../theme";
+import { Heading, Text } from "../primitives";
+import {
+  getOtpInputState,
+  OTP_LENGTH,
+  type OtpIndicatorState,
+} from "../../lib/otp";
 
-const EASE_OUT = Easing.bezier(0.23, 1, 0.32, 1);
 const OTP_SLOTS = Array.from({ length: OTP_LENGTH }, (_, slot) => slot);
 
 export function OtpScreen({
   backHref,
-  backLabel = 'Back',
+  backLabel = "Back",
   title,
   subtitle,
   destination,
@@ -39,24 +47,30 @@ export function OtpScreen({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { colors } = useTheme();
   return (
     <AuthScreen>
       <ScreenEntrance>
         <AuthBrand />
         <Link href={backHref} asChild>
-          <TouchableOpacity
-            activeOpacity={0.8}
+          <Pressable
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={backLabel}
-            style={styles.back}
+            style={({ pressed }) => [styles.back, pressed && styles.pressed]}
           >
-            <ArrowLeft size={18} color={authColors.ink} strokeWidth={1.6} />
-            <Text style={styles.backText}>{backLabel}</Text>
-          </TouchableOpacity>
+            <ArrowLeft size={18} color={colors.textPrimary} strokeWidth={1.5} />
+            <Text variant="bodySmall" tone="primary" style={styles.backText}>
+              {backLabel}
+            </Text>
+          </Pressable>
         </Link>
         <AuthHeading title={title} subtitle={subtitle} />
-        {destination ? <Text style={styles.destination}>{destination}</Text> : null}
+        {destination ? (
+          <Text variant="bodySmall" tone="primary" style={styles.destination}>
+            {destination}
+          </Text>
+        ) : null}
       </ScreenEntrance>
 
       <ScreenEntrance delay={80}>
@@ -81,44 +95,54 @@ function OtpDot({
   invalid: boolean;
   reduceMotion: boolean;
 }) {
-  const scale = useRef(new Animated.Value(state === 'filled' ? 1 : 0.9)).current;
-  const opacity = useRef(new Animated.Value(state === 'filled' ? 1 : 0)).current;
+  const { colors } = useTheme();
+  const filled = state === "filled";
+  const scale = useRef(new Animated.Value(filled ? 1 : 0.8)).current;
+  const opacity = useRef(new Animated.Value(filled ? 1 : 0)).current;
 
   useEffect(() => {
-    const filled = state === 'filled';
     if (reduceMotion) {
-      scale.setValue(filled ? 1 : 0.9);
+      scale.setValue(filled ? 1 : 0.8);
       opacity.setValue(filled ? 1 : 0);
       return;
     }
     Animated.parallel([
       Animated.timing(scale, {
-        toValue: filled ? 1 : 0.9,
-        duration: 140,
-        easing: EASE_OUT,
+        toValue: filled ? 1 : 0.8,
+        duration: motion.durations.fast,
+        easing: Easing.bezier(...motion.easing.standard),
         useNativeDriver: true,
       }),
       Animated.timing(opacity, {
         toValue: filled ? 1 : 0,
-        duration: 140,
-        easing: EASE_OUT,
+        duration: motion.durations.fast,
+        easing: Easing.bezier(...motion.easing.standard),
         useNativeDriver: true,
       }),
     ]).start();
-  }, [state, reduceMotion, scale, opacity]);
+  }, [filled, reduceMotion, scale, opacity]);
 
   return (
     <View
       style={[
         styles.well,
-        state === 'active' && styles.wellActive,
-        invalid && styles.wellError,
+        {
+          backgroundColor:
+            state === "active" ? colors.surface3 : colors.surface1,
+          borderColor: invalid ? colors.accentSecondary : colors.borderStrong,
+        },
       ]}
     >
-      <View style={styles.wellHighlight} pointerEvents="none" />
       <Animated.View
         pointerEvents="none"
-        style={[styles.dot, { opacity, transform: [{ scale }] }]}
+        style={[
+          styles.dot,
+          {
+            backgroundColor: colors.textPrimary,
+            opacity,
+            transform: [{ scale }],
+          },
+        ]}
       />
     </View>
   );
@@ -135,14 +159,17 @@ export function OtpIndicators({
 }) {
   const { indicators } = getOtpInputState(code);
   return (
-    <View style={styles.indicatorRow} importantForAccessibility="no-hide-descendants">
+    <View
+      style={styles.indicatorRow}
+      importantForAccessibility="no-hide-descendants"
+    >
       {OTP_SLOTS.map((slot) => {
-        const state = indicators[slot] ?? 'empty';
+        const state = indicators[slot] ?? "empty";
         return (
           <OtpDot
             key={slot}
             state={state}
-            invalid={invalid && state !== 'filled'}
+            invalid={invalid && state !== "filled"}
             reduceMotion={reduceMotion}
           />
         );
@@ -168,13 +195,9 @@ export function OtpInput({
   verifying?: boolean;
   error?: string | null;
 }) {
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const reduceMotion = useReducedMotion();
   const shake = useRef(new Animated.Value(0)).current;
   const state = getOtpInputState(value, { disabled, verifying });
-
-  useEffect(() => {
-    AccessibilityInfo.isReduceMotionEnabled().then(setReduceMotion);
-  }, []);
 
   useEffect(() => {
     if (!error || reduceMotion) {
@@ -184,19 +207,19 @@ export function OtpInput({
     Animated.sequence([
       Animated.timing(shake, {
         toValue: -4,
-        duration: 45,
+        duration: motion.durations.fast / 2,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
       Animated.timing(shake, {
         toValue: 4,
-        duration: 90,
+        duration: motion.durations.fast,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
       Animated.timing(shake, {
         toValue: 0,
-        duration: 45,
+        duration: motion.durations.fast / 2,
         easing: Easing.linear,
         useNativeDriver: true,
       }),
@@ -232,7 +255,7 @@ export function OtpInput({
         onPressIn={() => inputRef?.current?.focus()}
         style={styles.indicatorPress}
       >
-        <Animated.View style={[{ transform: [{ translateX: shake }] }]}>
+        <Animated.View style={{ transform: [{ translateX: shake }] }}>
           <OtpIndicators
             code={state.code}
             invalid={Boolean(error)}
@@ -245,108 +268,93 @@ export function OtpInput({
 }
 
 export function OtpMessage({
-  tone = 'error',
+  tone = "error",
   children,
 }: {
-  tone?: 'error' | 'info';
+  tone?: "error" | "info";
   children: ReactNode;
 }) {
+  const { colors } = useTheme();
   return (
-    <Text style={tone === 'info' ? styles.info : styles.error}>{children}</Text>
+    <Text
+      variant="bodySmall"
+      tone={tone === "error" ? "primary" : "secondary"}
+      accessibilityRole={tone === "error" ? "alert" : undefined}
+      style={[
+        tone === "error" ? styles.error : styles.info,
+        tone === "error" && { borderLeftColor: colors.accentSecondary },
+      ]}
+    >
+      {children}
+    </Text>
   );
 }
 
 const styles = StyleSheet.create({
   back: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: spacing.xs,
-    marginTop: spacing.sm,
-    paddingVertical: spacing.xs,
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: spacing[1],
+    minHeight: 44,
+    marginTop: spacing[3],
   },
   backText: {
-    color: authColors.ink,
-    fontSize: 14,
-    fontWeight: '500',
+    textDecorationLine: "underline",
+  },
+  pressed: {
+    opacity: 0.7,
   },
   destination: {
-    color: authColors.secondary,
-    fontSize: 14,
-    marginTop: spacing.sm,
+    marginTop: spacing[2],
   },
   body: {
-    gap: spacing.md,
+    gap: spacing[4],
+    marginTop: spacing[6],
   },
   footer: {
-    marginTop: spacing.lg,
+    marginTop: spacing[6],
   },
   inputArea: {
-    alignSelf: 'center',
-    paddingVertical: spacing.sm,
+    alignSelf: "center",
+    paddingVertical: spacing[2],
     minHeight: 52,
-    justifyContent: 'center',
+    justifyContent: "center",
   },
   hiddenInput: {
-    position: 'absolute',
-    left: '50%',
-    top: '50%',
+    position: "absolute",
+    left: "50%",
+    top: "50%",
     width: 1,
     height: 1,
     opacity: 0,
-    color: 'transparent',
+    color: "transparent",
   },
   indicatorPress: {
-    alignSelf: 'center',
+    alignSelf: "center",
   },
   indicatorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: spacing[2],
   },
   well: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderTopColor: authColors.bevelDark,
-    borderLeftColor: authColors.bevelDark,
-    borderRightColor: authColors.bevelLight,
-    borderBottomColor: authColors.bevelLight,
-    backgroundColor: authColors.field,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  wellActive: {
-    borderColor: authColors.clay,
-  },
-  wellError: {
-    borderColor: authColors.clay,
-  },
-  wellHighlight: {
-    position: 'absolute',
-    top: 1,
-    left: 3,
-    right: 3,
-    height: 1,
-    borderRadius: 1,
-    backgroundColor: authColors.hairline,
+    width: 40,
+    height: 48,
+    borderRadius: radii.none,
+    borderWidth: borderWidths.control,
+    alignItems: "center",
+    justifyContent: "center",
   },
   dot: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    backgroundColor: authColors.wine700,
+    width: 12,
+    height: 12,
+    borderRadius: radii.data,
   },
   error: {
-    color: authColors.clay,
-    fontSize: 14,
-    lineHeight: 20,
+    borderLeftWidth: borderWidths.control,
+    paddingLeft: spacing[3],
   },
-  info: {
-    color: authColors.secondary,
-    fontSize: 14,
-    lineHeight: 20,
-  },
+  info: {},
 });
