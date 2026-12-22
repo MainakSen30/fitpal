@@ -11,18 +11,22 @@ import {
 import {
   loadWelcomeCompletion,
   persistWelcomeCompletion,
+  removeWelcomeCompletion,
   type WelcomeStorage,
 } from '../../lib/welcome';
 
 const defaultWelcomeStorage: WelcomeStorage = {
   getItem: (key) => AsyncStorage.getItem(key),
   setItem: (key, value) => AsyncStorage.setItem(key, value),
+  removeItem: (key) => AsyncStorage.removeItem(key),
 };
 
 type WelcomeContextValue = {
   completed: boolean;
   hydrated: boolean;
   complete: () => void;
+  /** Development replay: clears only the welcome key. */
+  reset: () => Promise<boolean>;
 };
 
 const WelcomeContext = createContext<WelcomeContextValue | null>(null);
@@ -58,9 +62,14 @@ export function WelcomeProvider({
     void persistWelcomeCompletion(storage);
   }, [storage]);
 
+  const reset = useCallback(async () => {
+    setCompleted(false);
+    return removeWelcomeCompletion(storage);
+  }, [storage]);
+
   const value = useMemo(
-    () => ({ completed, hydrated, complete }),
-    [completed, hydrated, complete],
+    () => ({ completed, hydrated, complete, reset }),
+    [completed, hydrated, complete, reset],
   );
 
   return <WelcomeContext.Provider value={value}>{children}</WelcomeContext.Provider>;
