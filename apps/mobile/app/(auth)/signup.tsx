@@ -29,7 +29,7 @@ import {
   createSignupStorage,
   type SignupStorage as SignupStorageAdapter,
 } from "../../src/lib/signup-storage";
-import { spacing } from "../../src/theme/tokens";
+import { spacing } from "../../src/theme";
 
 type SignupScreenServiceDeps = {
   post?: SignupActions["post"];
@@ -260,10 +260,10 @@ export default function SignupScreen() {
 
 const styles = StyleSheet.create({
   form: {
-    gap: 20,
-    marginTop: spacing.lg,
+    gap: spacing[5],
+    marginTop: spacing[5],
   },
   primary: {
-    marginTop: spacing.sm,
+    marginTop: spacing[2],
   },
 });
