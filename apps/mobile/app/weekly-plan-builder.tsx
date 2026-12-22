@@ -1,27 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { ArrowLeft, Check } from 'lucide-react-native';
 import {
   BuilderNameField,
-  DashboardActionButton,
-  DashboardCard,
-  DashboardErrorState,
-  DashboardSkeleton,
   ExerciseEntry,
   ExerciseRow,
 } from '../src/components/routines/RoutinesUI';
+import { Badge, Button, Heading, Screen, Surface, Text } from '../src/components/primitives';
+import {
+  TrainingErrorState,
+  TrainingNotice,
+  TrainingSkeleton,
+} from '../src/components/training/TrainingUI';
 import { dashboardKeys } from '../src/lib/dashboard';
 import {
   exerciseNameError,
@@ -48,7 +40,14 @@ import {
   type PlanDayDraft,
 } from '../src/lib/weekly-plan';
 import { useSessionSnapshot } from '../src/lib/session';
-import { brand, radii, spacing } from '../src/theme/tokens';
+import {
+  borderWidths,
+  componentSizes,
+  hardShadow,
+  radii,
+  spacing,
+  useTheme,
+} from '../src/theme';
 
 type Step = 1 | 2 | 3;
 
@@ -61,7 +60,7 @@ const STEP_LABELS = [
 export default function WeeklyPlanBuilderScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
-  const insets = useSafeAreaInsets();
+  const { colors } = useTheme();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
@@ -79,6 +78,7 @@ export default function WeeklyPlanBuilderScreen() {
   const [days, setDays] = useState<PlanDayDraft[]>(() => planToDraft(null).days);
   const [activeWeekday, setActiveWeekday] = useState(1);
   const [formError, setFormError] = useState<string | null>(null);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   const initialized = useRef(false);
 
   useEffect(() => {
@@ -281,526 +281,445 @@ export default function WeeklyPlanBuilderScreen() {
   const staleRefreshFailed = planQuery.isError && planQuery.data !== undefined;
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <Screen
+      keyboardAvoiding
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{ keyboardDismissMode: 'on-drag' }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={step === 1 ? 'Back' : 'Previous step'}
+        onPress={goBack}
+        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
       >
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + spacing.xxl }]}
-          showsVerticalScrollIndicator={false}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={step === 1 ? 'Back' : 'Previous step'}
-            onPress={goBack}
-            style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-          >
-            <ArrowLeft size={18} color={brand.cream300} strokeWidth={1.6} />
-          </Pressable>
+        <ArrowLeft size={20} color={colors.textPrimary} strokeWidth={1.8} />
+      </Pressable>
 
-          {planQuery.isPending ? (
-            <View style={styles.stack}>
-              <DashboardSkeleton height={72} />
-              <DashboardSkeleton height={220} />
-            </View>
-          ) : planFailed ? (
-            <DashboardCard>
-              <DashboardErrorState
-                message={weeklyPlanErrorMessage(planQuery.error)}
-                onRetry={() => void planQuery.refetch()}
+      {planQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={72} label="Loading weekly plan" />
+          <TrainingSkeleton height={220} label="Loading plan builder" />
+        </View>
+      ) : planFailed ? (
+        <Surface>
+          <TrainingErrorState
+            message={weeklyPlanErrorMessage(planQuery.error)}
+            onRetry={() => void planQuery.refetch()}
+          />
+        </Surface>
+      ) : (
+        <>
+          <View style={styles.header}>
+            <Text variant="label" tone="muted">
+              Weekly plan
+            </Text>
+            <Heading variant="display">
+              {step === 1 ? 'How many days?' : step === 2 ? 'Choose your days' : 'Build each session'}
+            </Heading>
+            <Text variant="body" tone="secondary">
+              {step === 1
+                ? 'Pick the number of sessions you can repeat each week.'
+                : step === 2
+                  ? 'Tap a day to switch it between workout and rest.'
+                  : 'Give each workout a name, then add its exercises and targets.'}
+            </Text>
+          </View>
+
+          <View style={styles.stepper}>
+            {STEP_LABELS.map((item) => {
+              const reached = step >= item.step;
+              const done = step > item.step;
+              return (
+                <View
+                  key={item.step}
+                  accessibilityLabel={`Step ${item.step}: ${item.label}${reached ? ', reached' : ''}`}
+                  style={[
+                    styles.stepItem,
+                    {
+                      borderColor: colors.borderStrong,
+                      backgroundColor: reached ? colors.accentPrimary : colors.surface1,
+                    },
+                  ]}
+                >
+                  <View style={styles.stepNumberRow}>
+                    {done ? (
+                      <Check size={14} color={colors.onAccentPrimary} strokeWidth={2.5} />
+                    ) : (
+                      <Text
+                        variant="label"
+                        style={{ color: reached ? colors.onAccentPrimary : colors.textMuted }}
+                      >
+                        {item.step}
+                      </Text>
+                    )}
+                  </View>
+                  <Text
+                    variant="caption"
+                    numberOfLines={1}
+                    style={{ color: reached ? colors.onAccentPrimary : colors.textMuted }}
+                  >
+                    {item.label}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+
+          {staleRefreshFailed ? (
+            <View style={styles.notice}>
+              <TrainingNotice
+                tone="danger"
+                title="Could not refresh"
+                message="Showing your saved plan."
               />
-            </DashboardCard>
-          ) : (
-            <>
-              <View style={styles.header}>
-                <Text style={styles.eyebrow}>Weekly plan</Text>
-                <Text style={styles.title}>
-                  {step === 1 ? 'How many days?' : step === 2 ? 'Choose your days' : 'Build each session'}
-                </Text>
-                <Text style={styles.description}>
-                  {step === 1
-                    ? 'Pick the number of sessions you can repeat each week.'
-                    : step === 2
-                      ? 'Tap a day to switch it between workout and rest.'
-                      : 'Give each workout a name, then add its exercises and targets.'}
-                </Text>
-              </View>
+            </View>
+          ) : null}
 
-              <View style={styles.stepper}>
-                {STEP_LABELS.map((item) => {
-                  const reached = step >= item.step;
+          {step === 1 ? (
+            <View style={styles.stack}>
+              <View style={styles.frequencyRow}>
+                {[1, 2, 3, 4, 5, 6, 7].map((frequency) => {
+                  const selected = trainingDays === frequency;
                   return (
-                    <View key={item.step} style={styles.stepItem}>
-                      <View style={[styles.stepDot, reached && styles.stepDotActive]}>
-                        {step > item.step ? (
-                          <Check size={12} color={brand.wine950} strokeWidth={2.4} />
-                        ) : (
-                          <Text style={[styles.stepNumber, reached && styles.stepNumberActive]}>{item.step}</Text>
-                        )}
+                    <Pressable
+                      key={frequency}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${frequency} workout day${frequency === 1 ? '' : 's'}`}
+                      accessibilityState={{ selected }}
+                      onPress={() => chooseFrequency(frequency)}
+                      onFocus={() => setFocusKey(`frequency-${frequency}`)}
+                      onBlur={() => setFocusKey(null)}
+                      style={({ pressed }) => [
+                        styles.frequencyChip,
+                        {
+                          borderColor: colors.borderStrong,
+                          backgroundColor: selected ? colors.accentPrimary : colors.surface1,
+                        },
+                        selected && hardShadow('sm', colors.shadow),
+                        focusKey === `frequency-${frequency}` && [styles.focusRing, { outlineColor: colors.focusRing }],
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text
+                        variant="metricSmall"
+                        style={{ color: selected ? colors.onAccentPrimary : colors.textPrimary }}
+                      >
+                        {frequency}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Text variant="bodySmall" tone="muted">
+                {trainingDays} workout day{trainingDays === 1 ? '' : 's'} · {7 - trainingDays} rest day
+                {7 - trainingDays === 1 ? '' : 's'}
+              </Text>
+              <Button title="Continue" onPress={() => setStep(2)} fullWidth />
+            </View>
+          ) : null}
+
+          {step === 2 ? (
+            <View style={styles.stack}>
+              <Text variant="bodySmall" tone="muted">
+                {workoutDayCount(days)} of {trainingDays} workout days selected
+              </Text>
+              <View style={styles.dayList}>
+                {days.map((day) => {
+                  const kept = !day.workout && Boolean(day.routineId || day.name || day.exercises.length > 0);
+                  return (
+                    <Pressable
+                      key={day.weekday}
+                      accessibilityRole="switch"
+                      accessibilityLabel={`${weekdayLabel(day.weekday, true)} ${
+                        day.workout ? 'workout day' : 'rest day'
+                      }`}
+                      accessibilityState={{ checked: day.workout }}
+                      onPress={() => toggleWeekday(day.weekday)}
+                      onFocus={() => setFocusKey(`day-${day.weekday}`)}
+                      onBlur={() => setFocusKey(null)}
+                      style={({ pressed }) => [
+                        styles.dayRow,
+                        {
+                          borderColor: colors.borderStrong,
+                          borderLeftColor: day.workout ? colors.accentPrimary : 'transparent',
+                          backgroundColor: day.workout ? colors.surface2 : colors.surface1,
+                        },
+                        focusKey === `day-${day.weekday}` && [styles.focusRing, { outlineColor: colors.focusRing }],
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <View style={styles.dayText}>
+                        <Text variant="item">{weekdayLabel(day.weekday, true)}</Text>
+                        {day.workout && day.name ? (
+                          <Text variant="caption" tone="muted" numberOfLines={1}>
+                            {day.name}
+                          </Text>
+                        ) : kept ? (
+                          <Text variant="caption" tone="muted">
+                            Kept off the plan
+                          </Text>
+                        ) : null}
                       </View>
-                      <Text style={[styles.stepLabel, reached && styles.stepLabelActive]}>{item.label}</Text>
-                    </View>
+                      <Badge
+                        label={day.workout ? 'Workout' : 'Rest'}
+                        tone={day.workout ? 'primary' : 'neutral'}
+                      />
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <Button title="Continue" onPress={continueFromSchedule} fullWidth />
+            </View>
+          ) : null}
+
+          {step === 3 && activeDay ? (
+            <View style={styles.stack}>
+              <View style={styles.dayTabs}>
+                {workoutDays.map((day) => {
+                  const selected = day.weekday === activeDay.weekday;
+                  return (
+                    <Pressable
+                      key={day.weekday}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Edit ${weekdayLabel(day.weekday, true)} workout`}
+                      accessibilityState={{ selected }}
+                      onPress={() => openDay(day.weekday)}
+                      onFocus={() => setFocusKey(`tab-${day.weekday}`)}
+                      onBlur={() => setFocusKey(null)}
+                      style={({ pressed }) => [
+                        styles.dayTab,
+                        {
+                          borderColor: colors.borderStrong,
+                          backgroundColor: selected ? colors.accentPrimary : colors.surface1,
+                        },
+                        selected && hardShadow('sm', colors.shadow),
+                        focusKey === `tab-${day.weekday}` && [styles.focusRing, { outlineColor: colors.focusRing }],
+                        pressed && styles.pressed,
+                      ]}
+                    >
+                      <Text
+                        variant="label"
+                        style={{ color: selected ? colors.onAccentPrimary : colors.textMuted }}
+                      >
+                        {weekdayLabel(day.weekday)}
+                      </Text>
+                      <Text
+                        numberOfLines={1}
+                        variant="caption"
+                        style={{ color: selected ? colors.onAccentPrimary : colors.textSecondary }}
+                      >
+                        {day.name || 'Untitled'}
+                      </Text>
+                    </Pressable>
                   );
                 })}
               </View>
 
-              {staleRefreshFailed ? (
-                <Text style={styles.notice}>Could not refresh. Showing your saved plan.</Text>
-              ) : null}
+              <BuilderNameField
+                value={activeDay.name}
+                onChange={(value) => updateDay(activeDay.weekday, { name: value })}
+                error={null}
+                label="Workout name"
+                placeholder="Lower body"
+              />
 
-              {step === 1 ? (
-                <View style={styles.stack}>
-                  <View style={styles.frequencyRow}>
-                    {[1, 2, 3, 4, 5, 6, 7].map((frequency) => {
-                      const selected = trainingDays === frequency;
-                      return (
-                        <Pressable
-                          key={frequency}
-                          accessibilityRole="button"
-                          accessibilityLabel={`${frequency} workout day${frequency === 1 ? '' : 's'}`}
-                          accessibilityState={{ selected }}
-                          onPress={() => chooseFrequency(frequency)}
-                          style={({ pressed }) => [
-                            styles.frequencyChip,
-                            selected && styles.frequencyChipActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text style={[styles.frequencyValue, selected && styles.frequencyValueActive]}>
-                            {frequency}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                  <Text style={styles.hint}>
-                    {trainingDays} workout day{trainingDays === 1 ? '' : 's'} · {7 - trainingDays} rest day
-                    {7 - trainingDays === 1 ? '' : 's'}
-                  </Text>
-                  <DashboardActionButton title="Continue" onPress={() => setStep(2)} />
-                </View>
-              ) : null}
+              <View style={styles.sectionHeader}>
+                <Heading variant="subtitle">Exercises</Heading>
+                <Badge label={String(activeDay.exercises.length)} tone="neutral" />
+              </View>
 
-              {step === 2 ? (
-                <View style={styles.stack}>
-                  <Text style={styles.count}>
-                    {workoutDayCount(days)} of {trainingDays} workout days selected
-                  </Text>
-                  <View style={styles.dayList}>
-                    {days.map((day) => {
-                      const kept = !day.workout && Boolean(day.routineId || day.name || day.exercises.length > 0);
-                      return (
-                        <Pressable
-                          key={day.weekday}
-                          accessibilityRole="switch"
-                          accessibilityLabel={`${weekdayLabel(day.weekday, true)} ${
-                            day.workout ? 'workout day' : 'rest day'
-                          }`}
-                          accessibilityState={{ checked: day.workout }}
-                          onPress={() => toggleWeekday(day.weekday)}
-                          style={({ pressed }) => [
-                            styles.dayRow,
-                            day.workout && styles.dayRowWorkout,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <View style={styles.dayText}>
-                            <Text style={styles.dayName}>{weekdayLabel(day.weekday, true)}</Text>
-                            {day.workout && day.name ? (
-                              <Text style={styles.dayMeta} numberOfLines={1}>
-                                {day.name}
-                              </Text>
-                            ) : kept ? (
-                              <Text style={styles.dayMeta}>Kept off the plan</Text>
-                            ) : null}
-                          </View>
-                          <View style={[styles.dayBadge, day.workout ? styles.dayBadgeWorkout : styles.dayBadgeRest]}>
-                            <Text style={[styles.dayBadgeText, day.workout && styles.dayBadgeTextWorkout]}>
-                              {day.workout ? 'Workout' : 'Rest'}
-                            </Text>
-                          </View>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                  <DashboardActionButton title="Continue" onPress={continueFromSchedule} />
-                </View>
-              ) : null}
+              {activeDay.exercises.map((exercise, index) => (
+                <ExerciseRow
+                  key={exercise.key}
+                  draft={exercise}
+                  index={index}
+                  total={activeDay.exercises.length}
+                  onChange={(patch) => updateExercise(exercise.key, patch)}
+                  onMove={(direction) => moveExercise(index, direction)}
+                  onRemove={() => removeExercise(exercise.key)}
+                />
+              ))}
 
-              {step === 3 && activeDay ? (
-                <View style={styles.stack}>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.dayTabs}
+              {entryOpen ? (
+                <ExerciseEntry
+                  value={exerciseName}
+                  onChangeValue={(value) => {
+                    setExerciseName(value);
+                    setEntryError(null);
+                  }}
+                  error={entryError}
+                  matchedExisting={matchedExisting}
+                  suggestions={suggestions}
+                  loading={searchQuery.isFetching}
+                  onSubmit={() => addExercise(exerciseName)}
+                  onCancel={resetEntry}
+                />
+              ) : (
+                <Button
+                  title="Add exercise"
+                  variant="secondary"
+                  onPress={() => setEntryOpen(true)}
+                  fullWidth
+                />
+              )}
+
+              <View style={styles.saveBlock}>
+                {formError ? (
+                  <Text
+                    accessibilityLiveRegion="polite"
+                    variant="bodySmall"
+                    style={{ color: colors.accentSecondary }}
                   >
-                    {workoutDays.map((day) => {
-                      const selected = day.weekday === activeDay.weekday;
-                      return (
-                        <Pressable
-                          key={day.weekday}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Edit ${weekdayLabel(day.weekday, true)} workout`}
-                          accessibilityState={{ selected }}
-                          onPress={() => openDay(day.weekday)}
-                          style={({ pressed }) => [
-                            styles.dayTab,
-                            selected && styles.dayTabActive,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <Text style={[styles.dayTabLabel, selected && styles.dayTabLabelActive]}>
-                            {weekdayLabel(day.weekday)}
-                          </Text>
-                          <Text
-                            numberOfLines={1}
-                            style={[styles.dayTabName, selected && styles.dayTabNameActive]}
-                          >
-                            {day.name || 'Untitled'}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </ScrollView>
-
-                  <BuilderNameField
-                    value={activeDay.name}
-                    onChange={(value) => updateDay(activeDay.weekday, { name: value })}
-                    error={null}
-                    label="Workout name"
-                    placeholder="Lower body"
-                  />
-
-                  <View style={styles.sectionHeader}>
-                    <Text style={styles.sectionTitle}>Exercises</Text>
-                    <Text style={styles.sectionCount}>{activeDay.exercises.length}</Text>
-                  </View>
-
-                  {activeDay.exercises.map((exercise, index) => (
-                    <ExerciseRow
-                      key={exercise.key}
-                      draft={exercise}
-                      index={index}
-                      total={activeDay.exercises.length}
-                      onChange={(patch) => updateExercise(exercise.key, patch)}
-                      onMove={(direction) => moveExercise(index, direction)}
-                      onRemove={() => removeExercise(exercise.key)}
-                    />
-                  ))}
-
-                  {entryOpen ? (
-                    <ExerciseEntry
-                      value={exerciseName}
-                      onChangeValue={(value) => {
-                        setExerciseName(value);
-                        setEntryError(null);
-                      }}
-                      error={entryError}
-                      matchedExisting={matchedExisting}
-                      suggestions={suggestions}
-                      loading={searchQuery.isFetching}
-                      onSubmit={() => addExercise(exerciseName)}
-                      onCancel={resetEntry}
-                    />
-                  ) : (
-                    <DashboardActionButton
-                      title="Add exercise"
-                      variant="secondary"
-                      onPress={() => setEntryOpen(true)}
-                      style={styles.addExercise}
-                    />
-                  )}
-
-                  <View style={styles.saveBlock}>
-                    {formError ? (
-                      <Text accessibilityLiveRegion="polite" style={styles.error}>
-                        {formError}
-                      </Text>
-                    ) : null}
-                    <DashboardActionButton
-                      title="Save weekly plan"
-                      onPress={submit}
-                      loading={saveMutation.isPending}
-                      disabled={saveMutation.isPending}
-                    />
-                    <Text style={styles.saveHint}>
-                      Saved routines on rest days stay outside the plan. Nothing is deleted.
-                    </Text>
-                  </View>
-                </View>
-              ) : null}
-
-              {step === 3 && !activeDay ? (
-                <DashboardCard>
-                  <DashboardErrorState
-                    message="Choose at least one workout day before building sessions."
-                    onRetry={() => setStep(2)}
-                  />
-                </DashboardCard>
-              ) : null}
-
-              {formError && step !== 3 ? (
-                <Text accessibilityLiveRegion="polite" style={styles.error}>
-                  {formError}
+                    {formError}
+                  </Text>
+                ) : null}
+                <Button
+                  title="Save weekly plan"
+                  onPress={submit}
+                  loading={saveMutation.isPending}
+                  disabled={saveMutation.isPending}
+                  fullWidth
+                />
+                <Text variant="bodySmall" tone="muted">
+                  Saved routines on rest days stay outside the plan. Nothing is deleted.
                 </Text>
-              ) : null}
+              </View>
+            </View>
+          ) : null}
 
-            </>
-          )}
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+          {step === 3 && !activeDay ? (
+            <Surface>
+              <TrainingErrorState
+                message="Choose at least one workout day before building sessions."
+                onRetry={() => setStep(2)}
+              />
+            </Surface>
+          ) : null}
+
+          {formError && step !== 3 ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              variant="bodySmall"
+              style={[styles.stepError, { color: colors.accentSecondary }]}
+            >
+              {formError}
+            </Text>
+          ) : null}
+        </>
+      )}
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  flex: {
-    flex: 1,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
   back: {
     alignSelf: 'flex-start',
-    marginTop: spacing.lg,
-    marginBottom: spacing.lg,
-    padding: spacing.xs,
+    marginTop: spacing[4],
+    marginBottom: spacing[4],
+    width: componentSizes.touchTarget,
+    height: componentSizes.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.7,
   },
   header: {
-    marginBottom: spacing.xl,
-  },
-  eyebrow: {
-    color: brand.clay,
-    fontSize: 12,
-    fontWeight: '500',
-    marginBottom: spacing.sm,
-  },
-  title: {
-    color: brand.cream100,
-    fontSize: 26,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-  },
-  description: {
-    color: brand.cream300,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: spacing.sm,
+    marginBottom: spacing[5],
+    gap: spacing[2],
   },
   stepper: {
     flexDirection: 'row',
-    gap: spacing.lg,
-    marginBottom: spacing.xl,
+    gap: spacing[2],
+    marginBottom: spacing[6],
   },
   stepItem: {
+    flex: 1,
+    minHeight: 64,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
     alignItems: 'center',
-    gap: spacing.xs,
+    justifyContent: 'center',
+    gap: spacing[1],
+    paddingHorizontal: spacing[1],
   },
-  stepDot: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: brand.hairlineStrong,
+  stepNumberRow: {
+    minHeight: 16,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stepDotActive: {
-    backgroundColor: brand.clay,
-    borderColor: brand.clay,
-  },
-  stepNumber: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
-  },
-  stepNumberActive: {
-    color: brand.wine950,
-    fontWeight: '600',
-  },
-  stepLabel: {
-    color: brand.cream400,
-    fontSize: 11,
-  },
-  stepLabelActive: {
-    color: brand.cream100,
-  },
   stack: {
-    gap: spacing.lg,
+    gap: spacing[4],
+  },
+  notice: {
+    marginBottom: spacing[4],
   },
   frequencyRow: {
     flexDirection: 'row',
-    gap: spacing.sm,
+    flexWrap: 'wrap',
+    gap: spacing[2],
   },
   frequencyChip: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: 44,
     minHeight: 56,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    backgroundColor: brand.wine800,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  frequencyChipActive: {
-    backgroundColor: brand.cream100,
-    borderColor: brand.cream100,
-  },
-  frequencyValue: {
-    color: brand.cream100,
-    fontSize: 20,
-    fontWeight: '500',
-    fontVariant: ['tabular-nums'],
-  },
-  frequencyValueActive: {
-    color: brand.wine950,
-  },
-  hint: {
-    color: brand.cream400,
-    fontSize: 13,
-    fontVariant: ['tabular-nums'],
-  },
-  count: {
-    color: brand.cream300,
-    fontSize: 13,
-    fontVariant: ['tabular-nums'],
-  },
   dayList: {
-    gap: spacing.sm,
+    gap: spacing[2],
   },
   dayRow: {
     minHeight: 64,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing.md,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    backgroundColor: brand.wine800,
-  },
-  dayRowWorkout: {
-    borderColor: brand.hairlineStrong,
+    gap: spacing[3],
+    paddingHorizontal: spacing[4],
+    borderWidth: borderWidths.control,
+    borderLeftWidth: borderWidths.card,
+    borderRadius: radii.none,
   },
   dayText: {
     flex: 1,
-  },
-  dayName: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  dayMeta: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginTop: 3,
-  },
-  dayBadge: {
-    borderRadius: radii.pill,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 5,
-    borderWidth: 1,
-  },
-  dayBadgeWorkout: {
-    backgroundColor: brand.clay,
-    borderColor: brand.clay,
-  },
-  dayBadgeRest: {
-    borderColor: brand.hairline,
-  },
-  dayBadgeText: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  dayBadgeTextWorkout: {
-    color: brand.wine950,
+    gap: spacing[1],
   },
   dayTabs: {
-    gap: spacing.sm,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[2],
   },
   dayTab: {
-    minWidth: 92,
-    maxWidth: 132,
-    borderRadius: radii.md,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    backgroundColor: brand.wine800,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  dayTabActive: {
-    borderColor: brand.clay,
-    backgroundColor: brand.wine950,
-  },
-  dayTabLabel: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontWeight: '500',
-  },
-  dayTabLabelActive: {
-    color: brand.clay,
-  },
-  dayTabName: {
-    color: brand.cream300,
-    fontSize: 13,
-    marginTop: 3,
-  },
-  dayTabNameActive: {
-    color: brand.cream100,
+    flexGrow: 1,
+    flexBasis: 96,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
+    paddingHorizontal: spacing[3],
+    paddingVertical: spacing[2],
+    gap: spacing[1],
+    minHeight: componentSizes.touchTarget,
   },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  sectionTitle: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  sectionCount: {
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-  },
-  addExercise: {
-    minHeight: 48,
+    gap: spacing[3],
   },
   saveBlock: {
-    gap: spacing.md,
-    marginTop: spacing.sm,
+    gap: spacing[3],
+    marginTop: spacing[1],
   },
-  saveHint: {
-    color: brand.cream400,
-    fontSize: 12,
-    lineHeight: 18,
+  stepError: {
+    marginTop: spacing[4],
   },
-  error: {
-    color: brand.clay,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  notice: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginBottom: spacing.md,
+  focusRing: {
+    outlineWidth: borderWidths.control,
+    outlineOffset: 2,
+    outlineStyle: 'solid',
   },
 });
