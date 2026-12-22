@@ -138,7 +138,7 @@ export default function GoalsProfileScreen() {
               ))}
             </View>
             {errors.nutritionGoal ? (
-              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+              <Text variant="bodySmall" style={{ color: colors.stateDangerText }}>
                 {errors.nutritionGoal}
               </Text>
             ) : null}
@@ -157,7 +157,7 @@ export default function GoalsProfileScreen() {
               ))}
             </View>
             {errors.budgetPeriod ? (
-              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+              <Text variant="bodySmall" style={{ color: colors.stateDangerText }}>
                 {errors.budgetPeriod}
               </Text>
             ) : null}
