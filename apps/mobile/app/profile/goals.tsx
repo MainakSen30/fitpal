@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +12,7 @@ import {
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
 import { useNutritionQuery, useProfileDraft } from '../../src/components/profile/useProfileData';
+import { Text } from '../../src/components/primitives';
 import {
   draftFromNutrition,
   nutritionInputFromDraft,
@@ -23,7 +24,7 @@ import {
   type NutritionDraft,
   type NutritionGoal,
 } from '../../src/lib/profile';
-import { brand, colors, spacing } from '../../src/theme/tokens';
+import { spacing, useTheme } from '../../src/theme';
 
 const GOALS: { value: NutritionGoal; label: string }[] = [
   { value: 'cutting', label: 'Cutting' },
@@ -41,6 +42,7 @@ const PERIODS: { value: BudgetPeriod | ''; label: string }[] = [
 
 export default function GoalsProfileScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
   const queryClient = useQueryClient();
   const query = useNutritionQuery();
   const { draft, setDraft, reset, dirty } = useProfileDraft(query.data, draftFromNutrition);
@@ -118,11 +120,13 @@ export default function GoalsProfileScreen() {
           {success ? <FeedbackBanner message={success} tone="success" /> : null}
           {formError ? <FeedbackBanner message={formError} /> : null}
           {!hasGoalOrBudget ? (
-            <Text style={styles.emptyNote}>No goal or budget recorded yet. Choose what fits this block.</Text>
+            <Text variant="bodySmall" tone="muted">
+              No goal or budget recorded yet. Choose what fits this block.
+            </Text>
           ) : null}
 
           <ProfileCard>
-            <SectionTitle title="Fitness goal" />
+            <SectionTitle index={1} title="Fitness goal" />
             <View style={styles.chips}>
               {GOALS.map((goal) => (
                 <ChoiceChip
@@ -133,11 +137,15 @@ export default function GoalsProfileScreen() {
                 />
               ))}
             </View>
-            {errors.nutritionGoal ? <Text style={styles.errorText}>{errors.nutritionGoal}</Text> : null}
+            {errors.nutritionGoal ? (
+              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+                {errors.nutritionGoal}
+              </Text>
+            ) : null}
           </ProfileCard>
 
           <ProfileCard>
-            <SectionTitle title="Budget" />
+            <SectionTitle index={2} title="Budget" />
             <View style={styles.chips}>
               {PERIODS.map((period) => (
                 <ChoiceChip
@@ -148,7 +156,11 @@ export default function GoalsProfileScreen() {
                 />
               ))}
             </View>
-            {errors.budgetPeriod ? <Text style={styles.errorText}>{errors.budgetPeriod}</Text> : null}
+            {errors.budgetPeriod ? (
+              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+                {errors.budgetPeriod}
+              </Text>
+            ) : null}
             <ProfileField
               label="Amount"
               value={draft.budgetAmount}
@@ -166,7 +178,11 @@ export default function GoalsProfileScreen() {
             />
           </ProfileCard>
 
-          {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
+          {dirty ? (
+            <Text variant="caption" tone="muted">
+              Unsaved changes
+            </Text>
+          ) : null}
           <View style={styles.actions}>
             <ProfileActionButton
               title="Save changes"
@@ -188,10 +204,7 @@ export default function GoalsProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.md },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginBottom: spacing.md },
-  emptyNote: { color: brand.cream400, fontSize: 13, lineHeight: 19 },
-  errorText: { color: colors.error, fontSize: 12, marginBottom: spacing.sm },
-  dirty: { color: brand.cream400, fontSize: 12 },
-  actions: { gap: spacing.sm },
+  stack: { gap: spacing[4] },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[2], marginBottom: spacing[3] },
+  actions: { gap: spacing[3] },
 });
