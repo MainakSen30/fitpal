@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -180,8 +180,6 @@ export function BackButton({
     </Pressable>
   );
 }
-
-export type TrainingUi = ReactNode;
 
 const styles = StyleSheet.create({
   sectionHeading: {
