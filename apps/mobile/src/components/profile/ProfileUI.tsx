@@ -12,7 +12,16 @@ import {
 } from 'react-native';
 import { ArrowLeft, ChevronRight } from 'lucide-react-native';
 import { ScreenEntrance } from '../ui/ScreenEntrance';
-import { Button, Input, Metric, Screen, Surface, Text, type SurfaceShadow } from '../primitives';
+import {
+  Button,
+  Heading,
+  Input,
+  Metric,
+  Screen,
+  Surface,
+  Text,
+  type SurfaceShadow,
+} from '../primitives';
 import { borderWidths, radii, spacing, useTheme } from '../../theme';
 import {
   TrainingEmptyState,
@@ -52,9 +61,7 @@ export function ProfileHeader({
       <Text variant="label" tone="muted">
         {eyebrow}
       </Text>
-      <Text variant="display" accessibilityRole="header">
-        {title}
-      </Text>
+      <Heading variant="display">{title}</Heading>
       {description ? (
         <Text variant="body" tone="secondary">
           {description}
