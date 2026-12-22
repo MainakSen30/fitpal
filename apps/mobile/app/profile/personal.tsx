@@ -134,7 +134,7 @@ export default function PersonalProfileScreen() {
               ))}
             </View>
             {errors.biologicalSex ? (
-              <Text variant="bodySmall" style={{ color: colors.accentSecondary }}>
+              <Text variant="bodySmall" style={{ color: colors.stateDangerText }}>
                 {errors.biologicalSex}
               </Text>
             ) : null}
