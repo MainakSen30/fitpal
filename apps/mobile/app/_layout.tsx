@@ -6,8 +6,16 @@ import { View } from "react-native";
 import { SessionGate } from "../src/components/SessionGate";
 import { ErrorFallback } from "../src/components/ui/ErrorFallback";
 import { getRootNavigationAccess } from "../src/lib/root-navigation-policy";
-import { resolveSessionGateBoundary, useSessionSnapshot } from "../src/lib/session";
-import { ThemeProvider, useTheme, useThemePreference } from "../src/theme";
+import {
+  resolveSessionGateBoundary,
+  useSessionSnapshot,
+} from "../src/lib/session";
+import {
+  ThemeProvider,
+  motion,
+  useTheme,
+  useThemePreference,
+} from "../src/theme";
 import { useAppFonts } from "../src/theme/fonts";
 
 // Expo Router renders this when anything below the root layout throws during
@@ -20,13 +28,15 @@ function RootNavigator() {
   // Same source of truth as SessionGate; Stack only mounts for verified/unauthenticated.
   const boundary = resolveSessionGateBoundary(useSessionSnapshot());
   const access = getRootNavigationAccess(boundary.kind);
+  const theme = useTheme();
 
   return (
     <Stack
       screenOptions={{
         headerShown: false,
         animation: "fade_from_bottom",
-        animationDuration: 280,
+        animationDuration: motion.durations.slow,
+        contentStyle: { backgroundColor: theme.colors.canvas },
       }}
     >
       <Stack.Screen name="index" />
@@ -59,23 +69,23 @@ function AppShell() {
   const { ready } = useAppFonts();
   const theme = useTheme();
   const { hydrated } = useThemePreference();
+  const shellStyle = { flex: 1, backgroundColor: theme.colors.canvas };
 
   if (!ready || !hydrated) {
     return (
-      <>
+      <View style={shellStyle}>
         <StatusBar style={theme.statusBarStyle} />
-        <View style={{ flex: 1, backgroundColor: theme.colors.canvas }} />
-      </>
+      </View>
     );
   }
 
   return (
-    <>
+    <View style={shellStyle}>
       <StatusBar style={theme.statusBarStyle} />
       <SessionGate>
         <RootNavigator />
       </SessionGate>
-    </>
+    </View>
   );
 }
 
