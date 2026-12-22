@@ -1,16 +1,15 @@
 import { useCallback } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Alert, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { ArrowLeft } from 'lucide-react-native';
+import { ArrowLeft, Play, Trash2 } from 'lucide-react-native';
+import { Button, Heading, Screen, Surface, Text } from '../../src/components/primitives';
+import { ExerciseSummaryRow } from '../../src/components/routines/RoutinesUI';
 import {
-  DashboardActionButton,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSkeleton,
-  ExerciseSummaryRow,
-} from '../../src/components/routines/RoutinesUI';
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingSkeleton,
+} from '../../src/components/training/TrainingUI';
 import { dashboardKeys, startRoutineWorkout } from '../../src/lib/dashboard';
 import {
   deleteRoutine,
@@ -21,7 +20,7 @@ import {
 } from '../../src/lib/routines';
 import { useSessionSnapshot } from '../../src/lib/session';
 import { weeklyPlanKeys } from '../../src/lib/weekly-plan';
-import { brand, spacing } from '../../src/theme/tokens';
+import { componentSizes, spacing, useTheme } from '../../src/theme';
 
 function targetSummary(exercise: RoutineExercise): string {
   const parts: string[] = [];
@@ -34,6 +33,7 @@ function targetSummary(exercise: RoutineExercise): string {
 export default function RoutineDetailScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { colors } = useTheme();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const id = Array.isArray(params.id) ? params.id[0] : params.id ?? '';
   const sessionState = useSessionSnapshot();
@@ -79,156 +79,138 @@ export default function RoutineDetailScreen() {
   const exercises = detail?.exercises ?? [];
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
+    <Screen
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        refreshControl: (
           <RefreshControl
             refreshing={detailQuery.isFetching}
             onRefresh={() => void detailQuery.refetch()}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
+        ),
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Back to routines"
+        onPress={() => router.back()}
+        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back to routines"
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-        >
-          <ArrowLeft size={18} color={brand.cream300} strokeWidth={1.6} />
-          <Text style={styles.backLabel}>Routines</Text>
-        </Pressable>
+        <ArrowLeft size={18} color={colors.textPrimary} strokeWidth={1.8} />
+        <Text variant="label">Routines</Text>
+      </Pressable>
 
-        {detailQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={120} />
-            <DashboardSkeleton height={72} />
-            <DashboardSkeleton height={72} />
+      {detailQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={120} label="Loading routine" />
+          <TrainingSkeleton height={72} label="Loading exercises" />
+          <TrainingSkeleton height={72} label="Loading exercises" />
+        </View>
+      ) : detailQuery.isError && !detail ? (
+        <Surface>
+          <TrainingErrorState
+            message={routineErrorMessage(detailQuery.error)}
+            onRetry={() => void detailQuery.refetch()}
+          />
+        </Surface>
+      ) : !detail ? null : (
+        <View style={styles.stack}>
+          <View style={styles.header}>
+            <Text variant="label" tone="muted">
+              Routine
+            </Text>
+            <Heading variant="display">{detail.routine.name}</Heading>
+            <Text variant="caption" tone="muted">
+              {exercises.length} {exercises.length === 1 ? 'exercise' : 'exercises'}
+            </Text>
           </View>
-        ) : detailQuery.isError && !detail ? (
-          <View style={styles.stateCard}>
-            <DashboardErrorState
-              message={routineErrorMessage(detailQuery.error)}
-              onRetry={() => void detailQuery.refetch()}
+
+          <View style={styles.actions}>
+            <Button
+              title="Start workout"
+              onPress={() => startMutation.mutate(id)}
+              loading={startMutation.isPending}
+              fullWidth
+              icon={<Play size={18} color={colors.onAccentPrimary} strokeWidth={2} />}
+            />
+            <Button
+              title="Edit routine"
+              variant="secondary"
+              onPress={() => router.push({ pathname: '/routine-builder', params: { id } })}
+              fullWidth
             />
           </View>
-        ) : !detail ? null : (
-          <View style={styles.stack}>
-            <View style={styles.header}>
-              <Text style={styles.title}>{detail.routine.name}</Text>
-              <Text style={styles.meta}>
-                {exercises.length} {exercises.length === 1 ? 'exercise' : 'exercises'}
-              </Text>
-            </View>
 
-            <View style={styles.actions}>
-              <DashboardActionButton
-                title="Start workout"
-                onPress={() => startMutation.mutate(id)}
-                loading={startMutation.isPending}
-              />
-              <DashboardActionButton
-                title="Edit routine"
-                variant="secondary"
-                onPress={() => router.push({ pathname: '/routine-builder', params: { id } })}
-              />
-            </View>
-
-            <View style={styles.exerciseList}>
-              {exercises.length === 0 ? (
-                <View style={styles.stateCard}>
-                  <DashboardEmptyState
-                    title="No exercises yet"
-                    description="Edit this routine to add the exercises you want to repeat."
-                    actionLabel="Add exercises"
-                    onAction={() => router.push({ pathname: '/routine-builder', params: { id } })}
-                  />
-                </View>
-              ) : (
-                exercises.map((exercise, index) => (
+          <Surface padded={false}>
+            {exercises.length === 0 ? (
+              <View style={styles.emptyPad}>
+                <TrainingEmptyState
+                  title="No exercises yet"
+                  description="Edit this routine to add the exercises you want to repeat."
+                  actionLabel="Add exercises"
+                  onAction={() => router.push({ pathname: '/routine-builder', params: { id } })}
+                />
+              </View>
+            ) : (
+              exercises.map((exercise, index) => (
+                <View key={exercise.id} style={styles.exerciseRow}>
                   <ExerciseSummaryRow
-                    key={exercise.id}
                     position={index}
                     name={exercise.exercise?.name ?? 'Exercise'}
                     targets={targetSummary(exercise)}
+                    showDivider={index > 0}
                   />
-                ))
-              )}
-            </View>
+                </View>
+              ))
+            )}
+          </Surface>
 
-            <DashboardActionButton
-              title="Delete routine"
-              variant="secondary"
-              onPress={confirmDelete}
-              disabled={deleteMutation.isPending}
-            />
-          </View>
-        )}
-      </ScrollView>
-    </SafeAreaView>
+          <Button
+            title="Delete routine"
+            variant="secondary"
+            onPress={confirmDelete}
+            disabled={deleteMutation.isPending}
+            fullWidth
+            icon={<Trash2 size={18} color={colors.accentSecondary} strokeWidth={1.8} />}
+          />
+        </View>
+      )}
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.xl,
   },
   back: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    marginTop: spacing.lg,
-    marginBottom: spacing.xl,
+    gap: spacing[2],
+    marginTop: spacing[4],
+    marginBottom: spacing[6],
     alignSelf: 'flex-start',
-  },
-  backLabel: {
-    color: brand.cream300,
-    fontSize: 14,
+    minHeight: componentSizes.touchTarget,
   },
   pressed: {
-    opacity: 0.75,
+    opacity: 0.7,
   },
   stack: {
-    gap: spacing.lg,
+    gap: spacing[5],
   },
   header: {
-    gap: spacing.sm,
-  },
-  title: {
-    color: brand.cream100,
-    fontSize: 26,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-  },
-  meta: {
-    color: brand.cream400,
-    fontSize: 13,
-    fontVariant: ['tabular-nums'],
+    gap: spacing[2],
   },
   actions: {
-    gap: spacing.sm,
+    gap: spacing[3],
   },
-  exerciseList: {
-    gap: spacing.xs,
+  emptyPad: {
+    padding: spacing[5],
   },
-  stateCard: {
-    backgroundColor: brand.wine800,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    borderRadius: 20,
-    padding: spacing.lg,
+  exerciseRow: {
+    paddingHorizontal: spacing[5],
   },
 });
