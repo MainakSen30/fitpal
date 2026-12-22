@@ -4,23 +4,19 @@ import {
   Alert,
   Pressable,
   RefreshControl,
-  ScrollView,
-  StatusBar,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { Circle, CircleCheck } from 'lucide-react-native';
+import { Check } from 'lucide-react-native';
+import { Badge, Button, Heading, Progress, Screen, Surface, Text } from '../../src/components/primitives';
 import {
-  DashboardActionButton,
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSkeleton,
-} from '../../src/components/dashboard/DashboardUI';
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingNotice,
+  TrainingSkeleton,
+} from '../../src/components/training/TrainingUI';
 import { RestTimerCard } from '../../src/components/rest-timer';
 import { OfflineRecoveryCard } from '../../src/components/workout/OfflineRecoveryCard';
 import { useRestTimer } from '../../src/lib/rest-timer-provider';
@@ -60,12 +56,13 @@ import { deviceTimezone, weeklyPlanKeys } from '../../src/lib/weekly-plan';
 import { logbookKeys } from '../../src/lib/logbook';
 import { useSessionSnapshot } from '../../src/lib/session';
 import { resolveOfflineWorkoutRecovery } from '../../src/lib/offline-workout-authorization';
-import { brand, radii, spacing } from '../../src/theme/tokens';
+import { borderWidths, componentSizes, radii, spacing, useTheme } from '../../src/theme';
 
 export default function WorkoutScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const restTimer = useRestTimer();
+  const { colors } = useTheme();
   const sessionState = useSessionSnapshot();
   const connectivity = useConnectivity();
   const connectivityRef = React.useRef(connectivity);
@@ -286,99 +283,113 @@ export default function WorkoutScreen() {
     (detailQuery.isError && detailQuery.data !== undefined);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
+    <Screen
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        refreshControl: (
           <RefreshControl
             refreshing={workoutsQuery.isFetching || detailQuery.isFetching || draftQuery.isFetching}
             onRefresh={() => void refresh()}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
-      >
-        <View style={styles.header}>
-          <Text style={styles.eyebrow}>Session</Text>
-          <Text style={styles.title}>{activeWorkout?.name ?? 'Train today'}</Text>
-          <Text style={styles.description}>
-            {activeWorkout
-              ? `Started ${formatWorkoutDate(activeWorkout.startedAt, timezone)}`
-              : 'Your next scheduled session will appear here when you start it.'}
+        ),
+      }}
+    >
+      <View style={styles.header}>
+        <View style={styles.headerTop}>
+          <Text variant="label" tone="muted">
+            Session
           </Text>
+          {activeWorkout ? <Badge label="In progress" tone="primary" /> : null}
         </View>
+        <Heading variant="display" numberOfLines={2}>
+          {activeWorkout?.name ?? 'Train today'}
+        </Heading>
+        <Text variant="bodySmall" tone="secondary">
+          {activeWorkout
+            ? `Started ${formatWorkoutDate(activeWorkout.startedAt, timezone)}`
+            : 'Your next scheduled session will appear here when you start it.'}
+        </Text>
+      </View>
 
-        {enabled && draftRecovery?.recoverable ? (
-          <View style={styles.offlineSection}>
-            <OfflineRecoveryCard readOnly={draftRecovery.readOnly} />
-          </View>
-        ) : null}
+      {enabled && draftRecovery?.recoverable ? (
+        <View style={styles.offlineSection}>
+          <OfflineRecoveryCard readOnly={draftRecovery.readOnly} />
+        </View>
+      ) : null}
 
-        {staleRefreshFailed ? (
-          <Text style={styles.notice}>Could not refresh. Showing the last loaded session.</Text>
-        ) : null}
+      {staleRefreshFailed ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="neutral"
+            title="Could not refresh"
+            message="Showing the last loaded session."
+            actionLabel="Try again"
+            onAction={() => void refresh()}
+          />
+        </View>
+      ) : null}
 
-        {(workoutsQuery.isPending || projectionPending) && !activeWorkout ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={92} />
-            <DashboardSkeleton height={180} />
-          </View>
-        ) : workoutsFailed && !activeWorkout ? (
-          <DashboardCard>
-            <DashboardErrorState
-              message={dashboardErrorMessage(workoutsQuery.error)}
-              onRetry={() => void workoutsQuery.refetch()}
-            />
-          </DashboardCard>
-        ) : !activeWorkout ? (
-          <DashboardCard>
-            <DashboardEmptyState
-              title="No active session"
-              description="Start today's workout from the dashboard or open your weekly plan."
-              actionLabel="View weekly plan"
-              onAction={() => router.push('/(tabs)/routines')}
-            />
-          </DashboardCard>
-        ) : detailQuery.isPending || projectionPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={92} />
-            <DashboardSkeleton height={180} />
-          </View>
-        ) : detailFailed && !displayedDetail ? (
-          <DashboardCard>
-            <DashboardErrorState
-              message={dashboardErrorMessage(detailQuery.error)}
-              onRetry={() => void detailQuery.refetch()}
-            />
-          </DashboardCard>
-        ) : displayedDetail ? (
-          <>
-            <RejectedOperationsNotice operations={rejectedOperations} />
-            <WorkoutLog
-              exercises={displayedDetail.exercises}
-              busyWithSets={busyWithSets}
-              completing={completeMutation.isPending}
-              pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
-              pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
-              onToggleSet={(setId, completed, context) =>
-                setMutation.mutate({
-                  setId,
-                  completed,
-                  ...(context?.exerciseName ? { exerciseName: context.exerciseName } : {}),
-                  ...(typeof context?.setNumber === 'number' ? { setNumber: context.setNumber } : {}),
-                })
-              }
-              onAddSet={(exercise) => addSetMutation.mutate(exercise)}
-              onFinish={confirmComplete}
-            />
-          </>
-        ) : null}
+      {(workoutsQuery.isPending || projectionPending) && !activeWorkout ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={92} label="Loading session list" />
+          <TrainingSkeleton height={200} label="Loading session" />
+        </View>
+      ) : workoutsFailed && !activeWorkout ? (
+        <Surface>
+          <TrainingErrorState
+            message={dashboardErrorMessage(workoutsQuery.error)}
+            onRetry={() => void workoutsQuery.refetch()}
+          />
+        </Surface>
+      ) : !activeWorkout ? (
+        <Surface>
+          <TrainingEmptyState
+            title="No active session"
+            description="Start today's workout from the dashboard or open your weekly plan."
+            actionLabel="View weekly plan"
+            onAction={() => router.push('/(tabs)/routines')}
+          />
+        </Surface>
+      ) : detailQuery.isPending || projectionPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={92} label="Loading workout progress" />
+          <TrainingSkeleton height={200} label="Loading exercises" />
+        </View>
+      ) : detailFailed && !displayedDetail ? (
+        <Surface>
+          <TrainingErrorState
+            message={dashboardErrorMessage(detailQuery.error)}
+            onRetry={() => void detailQuery.refetch()}
+          />
+        </Surface>
+      ) : displayedDetail ? (
+        <>
+          <RejectedOperationsNotice operations={rejectedOperations} />
+          <WorkoutLog
+            exercises={displayedDetail.exercises}
+            busyWithSets={busyWithSets}
+            completing={completeMutation.isPending}
+            pendingSetId={setMutation.isPending ? setMutation.variables?.setId ?? null : null}
+            pendingAddExerciseId={addSetMutation.isPending ? addSetMutation.variables?.id ?? null : null}
+            onToggleSet={(setId, completed, context) =>
+              setMutation.mutate({
+                setId,
+                completed,
+                ...(context?.exerciseName ? { exerciseName: context.exerciseName } : {}),
+                ...(typeof context?.setNumber === 'number' ? { setNumber: context.setNumber } : {}),
+              })
+            }
+            onAddSet={(exercise) => addSetMutation.mutate(exercise)}
+            onFinish={confirmComplete}
+          />
+        </>
+      ) : null}
 
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
@@ -406,41 +417,65 @@ function WorkoutLog({
   onFinish: () => void;
 }) {
   const progress = workoutProgress(exercises);
+  const ratio = progress.total === 0 ? 0 : progress.completed / progress.total;
+  const { colors } = useTheme();
 
   return (
     <View style={styles.stack}>
+      <Surface style={styles.progressCard}>
+        <View style={styles.progressHead}>
+          <Text variant="label" tone="muted">
+            Set progress
+          </Text>
+          <Text variant="label" tone="primary">
+            {progress.completed} / {progress.total}
+          </Text>
+        </View>
+        <Progress
+          value={ratio}
+          accessibilityLabel={`${progress.completed} of ${progress.total} sets complete`}
+        />
+      </Surface>
+
       <RestTimerCard />
 
-      <DashboardCard>
-        <Text style={styles.progressText}>
-          {progress.completed} of {progress.total} sets complete
-        </Text>
-      </DashboardCard>
-
       {exercises.length === 0 ? (
-        <DashboardCard>
-          <DashboardEmptyState
+        <Surface>
+          <TrainingEmptyState
             title="No exercises in this session"
             description="This session was started without a routine. Finish it and start again from your weekly plan."
             actionLabel="Finish workout"
             onAction={onFinish}
           />
-        </DashboardCard>
+        </Surface>
       ) : (
         exercises.map((exercise) => {
           const adding = pendingAddExerciseId === exercise.id;
           return (
-            <DashboardCard key={exercise.id} style={styles.exerciseCard}>
+            <Surface key={exercise.id} style={styles.exerciseCard}>
               <View style={styles.exerciseHead}>
-                <Text style={styles.exercisePosition}>{String(exercise.position + 1).padStart(2, '0')}</Text>
-                <Text style={styles.exerciseName}>{exercise.exerciseNameSnapshot}</Text>
-                <Text style={styles.exerciseMeta}>
-                  {exercise.sets.length} set{exercise.sets.length === 1 ? '' : 's'}
-                </Text>
+                <View
+                  style={[
+                    styles.position,
+                    { backgroundColor: colors.accentPrimary, borderColor: colors.borderStrong },
+                  ]}
+                >
+                  <Text variant="label" style={{ color: colors.onAccentPrimary }}>
+                    {String(exercise.position + 1).padStart(2, '0')}
+                  </Text>
+                </View>
+                <View style={styles.exerciseTitle}>
+                  <Heading variant="item">{exercise.exerciseNameSnapshot}</Heading>
+                  <Text variant="caption" tone="muted">
+                    {exercise.sets.length} set{exercise.sets.length === 1 ? '' : 's'}
+                  </Text>
+                </View>
               </View>
 
               {exercise.sets.length === 0 ? (
-                <Text style={styles.noSets}>No sets planned for this exercise.</Text>
+                <Text variant="bodySmall" tone="muted">
+                  No sets planned for this exercise.
+                </Text>
               ) : (
                 exercise.sets.map((set) => {
                   const pending = pendingSetId === set.id;
@@ -459,43 +494,67 @@ function WorkoutLog({
                           setNumber: set.setNumber,
                         })
                       }
-                      style={({ pressed }) => [styles.setRow, pressed && styles.pressed]}
+                      style={({ pressed }) => [
+                        styles.setRow,
+                        { borderTopColor: colors.divider },
+                        set.completed && { backgroundColor: colors.surface2 },
+                        pressed && styles.pressed,
+                      ]}
                     >
-                      <Text style={styles.setIndex}>{set.setNumber}</Text>
-                      <Text style={[styles.setDetail, set.completed && styles.setDetailDone]}>
-                        {workoutSetSummary(set)}
-                      </Text>
-                      {pending ? (
-                        <ActivityIndicator size="small" color={brand.clay} />
-                      ) : set.completed ? (
-                        <CircleCheck size={22} color={brand.clay} strokeWidth={1.8} />
-                      ) : (
-                        <Circle size={22} color={brand.cream400} strokeWidth={1.6} />
-                      )}
+                      <View
+                        style={[
+                          styles.setBox,
+                          {
+                            backgroundColor: set.completed ? colors.accentPrimary : colors.surface1,
+                            borderColor: colors.borderStrong,
+                          },
+                        ]}
+                      >
+                        {pending ? (
+                          <ActivityIndicator size="small" color={colors.textPrimary} />
+                        ) : set.completed ? (
+                          <Check size={18} color={colors.onAccentPrimary} strokeWidth={2.5} />
+                        ) : (
+                          <Text variant="label" tone="muted">
+                            {set.setNumber}
+                          </Text>
+                        )}
+                      </View>
+                      <View style={styles.setText}>
+                        <Text variant="body" tone={set.completed ? 'muted' : 'primary'}>
+                          {workoutSetSummary(set)}
+                        </Text>
+                        <Text variant="caption" tone="muted">
+                          Set {set.setNumber}
+                          {set.completed ? ' · done' : ''}
+                        </Text>
+                      </View>
                     </Pressable>
                   );
                 })
               )}
 
-              <DashboardActionButton
+              <Button
                 title={adding ? 'Adding set' : 'Add set'}
                 variant="secondary"
                 onPress={() => onAddSet(exercise)}
                 loading={adding}
                 disabled={busyWithSets}
                 style={styles.addSet}
+                fullWidth
               />
-            </DashboardCard>
+            </Surface>
           );
         })
       )}
 
       {exercises.length > 0 ? (
-        <DashboardActionButton
+        <Button
           title="Finish workout"
           onPress={onFinish}
           loading={completing}
           disabled={busyWithSets || completing}
+          fullWidth
         />
       ) : null}
     </View>
@@ -503,147 +562,113 @@ function WorkoutLog({
 }
 
 function RejectedOperationsNotice({ operations }: { operations: WorkoutDraftOperation[] }) {
+  const { colors } = useTheme();
   if (operations.length === 0) return null;
   const descriptions = describeRejectedOperations(operations);
   const multiple = operations.length > 1;
   return (
-    <DashboardCard style={styles.rejectionCard}>
-      <Text accessibilityRole="alert" style={styles.rejectionTitle}>
+    <Surface
+      style={[
+        styles.rejectionCard,
+        { borderLeftWidth: borderWidths.card, borderLeftColor: colors.accentSecondary },
+      ]}
+    >
+      <Text accessibilityRole="alert" variant="label" tone="primary">
         {multiple ? 'Server rejected saved changes' : 'Server rejected a saved change'}
       </Text>
-      <Text style={styles.rejectionBody}>
+      <Text variant="bodySmall" tone="secondary">
         {descriptions.join(', ')} {multiple ? 'were' : 'was'} rejected by the server.{' '}
         {multiple ? 'They are' : 'It is'} still stored on this device and{' '}
         {multiple ? 'have' : 'has'} not been applied successfully. This workout is paused until the
         issue is resolved.
       </Text>
-    </DashboardCard>
+    </Surface>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
   header: {
-    marginTop: spacing.lg,
-    marginBottom: spacing.xl,
+    marginTop: spacing[4],
+    marginBottom: spacing[5],
+    gap: spacing[2],
   },
-  eyebrow: {
-    color: brand.clay,
-    fontSize: 12,
-    fontWeight: '500',
-    marginBottom: spacing.sm,
-  },
-  title: {
-    color: brand.cream100,
-    fontSize: 26,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-  },
-  description: {
-    color: brand.cream300,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: spacing.sm,
+  headerTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
   },
   notice: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginBottom: spacing.md,
+    marginBottom: spacing[4],
   },
   offlineSection: {
-    marginBottom: spacing.md,
+    marginBottom: spacing[4],
   },
   stack: {
-    gap: spacing.md,
+    gap: spacing[4],
   },
-  progressText: {
-    color: brand.cream300,
-    fontSize: 13,
-    fontVariant: ['tabular-nums'],
+  progressCard: {
+    gap: spacing[3],
+  },
+  progressHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
   },
   exerciseCard: {
-    gap: spacing.sm,
+    gap: spacing[3],
   },
   exerciseHead: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    marginBottom: spacing.sm,
+    gap: spacing[3],
   },
-  exercisePosition: {
-    color: brand.clay,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
+  position: {
+    width: 40,
+    height: 40,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  exerciseName: {
+  exerciseTitle: {
     flex: 1,
-    color: brand.cream100,
-    fontSize: 16,
-    fontWeight: '500',
-  },
-  exerciseMeta: {
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-  },
-  noSets: {
-    color: brand.cream400,
-    fontSize: 13,
+    gap: spacing[1],
   },
   setRow: {
-    minHeight: 48,
+    minHeight: componentSizes.controlHeight.lg,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
+    gap: spacing[3],
+    borderTopWidth: borderWidths.hairline,
+    paddingHorizontal: spacing[2],
+    borderRadius: radii.none,
   },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.7,
   },
-  setIndex: {
-    width: 20,
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
+  setBox: {
+    width: 36,
+    height: 36,
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  setDetail: {
+  setText: {
     flex: 1,
-    color: brand.cream100,
-    fontSize: 14,
-    fontVariant: ['tabular-nums'],
-  },
-  setDetailDone: {
-    color: brand.cream300,
-    textDecorationLine: 'line-through',
+    gap: spacing[1],
   },
   addSet: {
-    minHeight: 44,
-    marginTop: spacing.sm,
+    marginTop: spacing[1],
   },
   rejectionCard: {
-    gap: spacing.sm,
-    borderColor: brand.clay,
-  },
-  rejectionTitle: {
-    color: brand.clay,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  rejectionBody: {
-    color: brand.cream300,
-    fontSize: 13,
-    lineHeight: 20,
+    gap: spacing[2],
+    marginBottom: spacing[4],
   },
   bottomSpacer: {
     height: 120,
