@@ -1,26 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { ChevronRight, Dumbbell, Search, Trophy } from 'lucide-react-native';
+import { Button, Divider, Screen, Surface, Text } from '../../src/components/primitives';
 import {
-  DashboardActionButton,
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSectionHeader,
-  DashboardSkeleton,
-} from '../../src/components/dashboard/DashboardUI';
+  SectionHeading,
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingNotice,
+  TrainingSkeleton,
+} from '../../src/components/training/TrainingUI';
 import {
   ExerciseFilterModal,
   LogbookChip,
@@ -30,6 +20,7 @@ import {
   StatTile,
 } from '../../src/components/logbook/LogbookUI';
 import { deviceTimezone } from '../../src/lib/weekly-plan';
+import { useConnectivity } from '../../src/lib/connectivity';
 import { useSessionSnapshot } from '../../src/lib/session';
 import {
   DATE_FILTER_LABELS,
@@ -47,13 +38,15 @@ import {
   type DateFilter,
   type HistoryFilters,
 } from '../../src/lib/logbook';
-import { brand, radii, spacing } from '../../src/theme/tokens';
+import { borderWidths, componentSizes, radii, spacing, useTheme } from '../../src/theme';
 
 const DATE_FILTERS: DateFilter[] = ['all', '30d', '90d', 'year'];
 
 export default function LogbookScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { colors } = useTheme();
+  const connectivity = useConnectivity();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id;
   const enabled = sessionState.status === 'authenticated' && Boolean(userId);
@@ -143,238 +136,267 @@ export default function LogbookScreen() {
   const openExercise = (id: string) => router.push(`/logbook/exercise/${id}`);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
+    <Screen
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        refreshControl: (
           <RefreshControl
             refreshing={historyQuery.isRefetching && !historyQuery.isFetchingNextPage}
             onRefresh={() => void refresh()}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
-      >
-        <LogbookHeader
-          eyebrow="Logbook"
-          title="Your training, in full."
-          description="Actual sets, careful comparisons, and records you earned — never estimates of workouts you did not finish."
+        ),
+      }}
+    >
+      <LogbookHeader
+        eyebrow="Logbook"
+        title="Your training, in full."
+        description="Actual sets, careful comparisons, and records you earned — never estimates of workouts you did not finish."
+      />
+
+      {connectivity === 'offline' ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="info"
+            title="Offline"
+            message="Showing saved history. New records and sessions need a connection."
+          />
+        </View>
+      ) : null}
+
+      {overviewQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={132} label="Loading training summary" />
+          <TrainingSkeleton height={140} label="Loading training volume" />
+        </View>
+      ) : overviewQuery.isError && !overview ? (
+        <Surface>
+          <TrainingErrorState
+            message={logbookErrorMessage(overviewQuery.error)}
+            onRetry={() => void overviewQuery.refetch()}
+          />
+        </Surface>
+      ) : overview ? (
+        <View style={styles.stack}>
+          <Surface style={styles.card}>
+            <SectionHeading title="Since you started" />
+            {overview.totals.completedWorkouts === 0 ? (
+              <Text variant="bodySmall" tone="muted">
+                Finish a session and FitPal will build this summary from the sets you completed.
+              </Text>
+            ) : (
+              <View style={styles.statGrid}>
+                <StatTile label="Sessions" value={String(overview.totals.completedWorkouts)} />
+                <StatTile label="Training days" value={String(overview.totals.activeDays)} />
+                <StatTile label="Sets completed" value={String(overview.totals.completedSets)} />
+                <StatTile
+                  label="Volume lifted"
+                  value={formatVolume(overview.totals.totalVolumeKg, overview.weightUnit)}
+                />
+              </View>
+            )}
+          </Surface>
+
+          {overview.totals.totalVolumeKg > 0 && volumeSeries ? (
+            <Surface style={styles.card}>
+              <SectionHeading title="Training volume" />
+              <Text variant="bodySmall" tone="muted">
+                Last 8 weeks, completed sets only.
+              </Text>
+              <MiniBarChart series={volumeSeries} />
+            </Surface>
+          ) : null}
+        </View>
+      ) : null}
+
+      <View style={styles.section}>
+        <SectionHeading
+          title="Personal records"
+          actionLabel={records.length > 0 ? 'All records' : undefined}
+          onAction={records.length > 0 ? () => router.push('/logbook/records') : undefined}
         />
-
-        {overviewQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={132} />
-            <DashboardSkeleton height={140} />
-          </View>
-        ) : overviewQuery.isError && !overview ? (
-          <DashboardCard>
-            <DashboardErrorState
-              message={logbookErrorMessage(overviewQuery.error)}
-              onRetry={() => void overviewQuery.refetch()}
+        {recordsQuery.isPending ? (
+          <TrainingSkeleton height={120} label="Loading personal records" />
+        ) : recordsQuery.isError && records.length === 0 ? (
+          <Surface>
+            <TrainingErrorState
+              message={logbookErrorMessage(recordsQuery.error)}
+              onRetry={() => void recordsQuery.refetch()}
             />
-          </DashboardCard>
-        ) : overview ? (
-          <View style={styles.stack}>
-            <DashboardCard>
-              <DashboardSectionHeader title="Since you started" />
-              {overview.totals.completedWorkouts === 0 ? (
-                <Text style={styles.mutedText}>
-                  Finish a session and FitPal will build this summary from the sets you completed.
-                </Text>
-              ) : (
-                <View style={styles.statGrid}>
-                  <StatTile
-                    label="Sessions"
-                    value={String(overview.totals.completedWorkouts)}
-                  />
-                  <StatTile label="Training days" value={String(overview.totals.activeDays)} />
-                  <StatTile label="Sets completed" value={String(overview.totals.completedSets)} />
-                  <StatTile
-                    label="Volume lifted"
-                    value={formatVolume(overview.totals.totalVolumeKg, overview.weightUnit)}
-                  />
-                </View>
-              )}
-            </DashboardCard>
+          </Surface>
+        ) : recentRecords.length === 0 ? (
+          <Surface>
+            <View style={styles.inlineEmpty}>
+              <Trophy size={18} color={colors.accentPrimary} strokeWidth={1.8} />
+              <Text variant="bodySmall" tone="muted" style={styles.mutedText}>
+                Records appear when you complete weighted sets or unweighted rep sets.
+              </Text>
+            </View>
+          </Surface>
+        ) : (
+          <Surface style={styles.listCard}>
+            {recentRecords.map((record) => (
+              <RecordRow
+                key={`${record.exerciseId ?? record.exerciseName}:${record.recordType}:${record.workoutId}`}
+                record={record}
+                unit={unit}
+                timezone={overview?.timezone ?? timezone}
+                onPress={
+                  record.exerciseId ? () => openExercise(record.exerciseId as string) : undefined
+                }
+              />
+            ))}
+          </Surface>
+        )}
+      </View>
 
-            {overview.totals.totalVolumeKg > 0 && volumeSeries ? (
-              <DashboardCard>
-                <DashboardSectionHeader title="Training volume" />
-                <Text style={styles.cardHint}>Last 8 weeks, completed sets only.</Text>
-                <MiniBarChart series={volumeSeries} />
-              </DashboardCard>
+      <View style={styles.section}>
+        <SectionHeading
+          title="Exercise progress"
+          actionLabel={exercises.length > 0 ? 'Browse all' : undefined}
+          onAction={exercises.length > 0 ? () => router.push('/logbook/exercises') : undefined}
+        />
+        {exercisesQuery.isPending ? (
+          <TrainingSkeleton height={64} label="Loading exercises" />
+        ) : exercisesQuery.isError && exercises.length === 0 ? (
+          <Surface>
+            <TrainingErrorState
+              message={logbookErrorMessage(exercisesQuery.error)}
+              onRetry={() => void exercisesQuery.refetch()}
+            />
+          </Surface>
+        ) : exercises.length === 0 ? (
+          <Surface>
+            <View style={styles.inlineEmpty}>
+              <Dumbbell size={18} color={colors.textMuted} strokeWidth={1.8} />
+              <Text variant="bodySmall" tone="muted" style={styles.mutedText}>
+                Exercises you complete will get their own history, trend, and chart.
+              </Text>
+            </View>
+          </Surface>
+        ) : (
+          <View style={styles.chipWrap}>
+            {exercises.slice(0, 6).map((exercise) => (
+              <LogbookChip
+                key={exercise.id}
+                label={exercise.name}
+                onPress={() => openExercise(exercise.id)}
+              />
+            ))}
+            {exercises.length > 6 ? (
+              <LogbookChip label="See all" onPress={() => router.push('/logbook/exercises')} />
             ) : null}
+          </View>
+        )}
+      </View>
+
+      <View style={styles.section}>
+        <SectionHeading title="History" />
+        <View style={styles.filterRow}>
+          {DATE_FILTERS.map((filter) => (
+            <LogbookChip
+              key={filter}
+              label={DATE_FILTER_LABELS[filter]}
+              active={dateFilter === filter}
+              onPress={() => setDateFilter(filter)}
+              accessibilityLabel={`Show ${DATE_FILTER_LABELS[filter]}`}
+            />
+          ))}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              selectedExercise ? `Filtered by ${selectedExercise}` : 'Filter by exercise'
+            }
+            onPress={() => setFilterOpen(true)}
+            style={({ pressed }) => [
+              styles.exerciseFilter,
+              {
+                borderColor: colors.borderStrong,
+                backgroundColor: exerciseId ? colors.accentPrimary : colors.surface1,
+              },
+              pressed && styles.pressed,
+            ]}
+          >
+            <Search
+              size={14}
+              color={exerciseId ? colors.onAccentPrimary : colors.textSecondary}
+              strokeWidth={2}
+            />
+            <Text
+              variant="label"
+              numberOfLines={1}
+              style={{ color: exerciseId ? colors.onAccentPrimary : colors.textSecondary }}
+            >
+              {selectedExercise ?? 'Exercise'}
+            </Text>
+          </Pressable>
+          {hasActiveFilters ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Clear all history filters"
+              onPress={clearFilters}
+              hitSlop={4}
+              style={styles.clearButton}
+            >
+              <Text variant="label" tone="link">
+                Clear
+              </Text>
+            </Pressable>
+          ) : null}
+        </View>
+
+        {historyStale ? (
+          <View style={styles.notice}>
+            <TrainingNotice
+              tone="danger"
+              title="Could not refresh"
+              message="Showing the history already loaded."
+              actionLabel="Try again"
+              onAction={() => void historyQuery.refetch()}
+            />
           </View>
         ) : null}
 
-        <View style={styles.section}>
-          <DashboardSectionHeader
-            title="Personal records"
-            actionLabel={records.length > 0 ? 'All records' : undefined}
-            onAction={records.length > 0 ? () => router.push('/logbook/records') : undefined}
-          />
-          {recordsQuery.isPending ? (
-            <DashboardSkeleton height={120} />
-          ) : recordsQuery.isError && records.length === 0 ? (
-            <DashboardCard>
-              <DashboardErrorState
-                message={logbookErrorMessage(recordsQuery.error)}
-                onRetry={() => void recordsQuery.refetch()}
-              />
-            </DashboardCard>
-          ) : recentRecords.length === 0 ? (
-            <DashboardCard>
-              <View style={styles.inlineEmpty}>
-                <Trophy size={18} color={brand.clay} strokeWidth={1.8} />
-                <Text style={styles.mutedText}>
-                  Records appear when you complete weighted sets or unweighted rep sets.
-                </Text>
-              </View>
-            </DashboardCard>
-          ) : (
-            <DashboardCard style={styles.listCard}>
-              {recentRecords.map((record) => (
-                <RecordRow
-                  key={`${record.exerciseId ?? record.exerciseName}:${record.recordType}:${record.workoutId}`}
-                  record={record}
-                  unit={unit}
-                  timezone={overview?.timezone ?? timezone}
-                  onPress={
-                    record.exerciseId ? () => openExercise(record.exerciseId as string) : undefined
-                  }
-                />
-              ))}
-            </DashboardCard>
-          )}
-        </View>
-
-        <View style={styles.section}>
-          <DashboardSectionHeader
-            title="Exercise progress"
-            actionLabel={exercises.length > 0 ? 'Browse all' : undefined}
-            onAction={exercises.length > 0 ? () => router.push('/logbook/exercises') : undefined}
-          />
-          {exercisesQuery.isPending ? (
-            <DashboardSkeleton height={64} />
-          ) : exercisesQuery.isError && exercises.length === 0 ? (
-            <DashboardCard>
-              <DashboardErrorState
-                message={logbookErrorMessage(exercisesQuery.error)}
-                onRetry={() => void exercisesQuery.refetch()}
-              />
-            </DashboardCard>
-          ) : exercises.length === 0 ? (
-            <DashboardCard>
-              <View style={styles.inlineEmpty}>
-                <Dumbbell size={18} color={brand.clay} strokeWidth={1.8} />
-                <Text style={styles.mutedText}>
-                  Exercises you complete will get their own history, trend, and chart.
-                </Text>
-              </View>
-            </DashboardCard>
-          ) : (
-            <View style={styles.chipWrap}>
-              {exercises.slice(0, 6).map((exercise) => (
-                <LogbookChip
-                  key={exercise.id}
-                  label={exercise.name}
-                  onPress={() => openExercise(exercise.id)}
-                />
-              ))}
-              {exercises.length > 6 ? (
-                <LogbookChip label="See all" onPress={() => router.push('/logbook/exercises')} />
-              ) : null}
-            </View>
-          )}
-        </View>
-
-        <View style={styles.section}>
-          <DashboardSectionHeader title="History" />
-          <View style={styles.filterRow}>
-            {DATE_FILTERS.map((filter) => (
-              <LogbookChip
-                key={filter}
-                label={DATE_FILTER_LABELS[filter]}
-                active={dateFilter === filter}
-                onPress={() => setDateFilter(filter)}
-                accessibilityLabel={`Show ${DATE_FILTER_LABELS[filter]}`}
-              />
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                selectedExercise ? `Filtered by ${selectedExercise}` : 'Filter by exercise'
-              }
-              onPress={() => setFilterOpen(true)}
-              style={({ pressed }) => [
-                styles.exerciseFilter,
-                exerciseId && styles.exerciseFilterActive,
-                pressed && styles.pressed,
-              ]}
-            >
-              <Search size={13} color={exerciseId ? brand.wine950 : brand.cream300} strokeWidth={2} />
-              <Text
-                style={[styles.exerciseFilterText, exerciseId && styles.exerciseFilterTextActive]}
-                numberOfLines={1}
-              >
-                {selectedExercise ?? 'Exercise'}
-              </Text>
-            </Pressable>
-            {hasActiveFilters ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Clear all history filters"
-                onPress={clearFilters}
-                hitSlop={8}
-              >
-                <Text style={styles.clearFilters}>Clear</Text>
-              </Pressable>
-            ) : null}
+        {historyQuery.isPending ? (
+          <View style={styles.stack}>
+            <TrainingSkeleton height={84} label="Loading history" />
+            <TrainingSkeleton height={84} label="Loading history" />
+            <TrainingSkeleton height={84} label="Loading history" />
           </View>
-
-          {historyStale ? (
-            <Text style={styles.staleNotice}>
-              Could not refresh. Showing the history already loaded.
-            </Text>
-          ) : null}
-
-          {historyQuery.isPending ? (
-            <View style={styles.stack}>
-              <DashboardSkeleton height={84} />
-              <DashboardSkeleton height={84} />
-              <DashboardSkeleton height={84} />
-            </View>
-          ) : historyFailed ? (
-            <DashboardCard>
-              <DashboardErrorState
-                message={logbookErrorMessage(historyQuery.error)}
-                onRetry={() => void historyQuery.refetch()}
-              />
-            </DashboardCard>
-          ) : workouts.length === 0 ? (
-            <DashboardCard>
-              <DashboardEmptyState
-                title={hasActiveFilters ? 'No sessions match' : 'Your logbook starts here'}
-                description={
-                  hasActiveFilters
-                    ? 'Try a wider date range or choose another exercise.'
-                    : 'Finish a session and every completed set will be saved here.'
-                }
-                actionLabel={hasActiveFilters ? 'Clear filters' : 'Go to workout'}
-                onAction={hasActiveFilters ? clearFilters : () => router.push('/(tabs)/workout')}
-              />
-            </DashboardCard>
-          ) : (
-            <View style={styles.historyGroups}>
-              {groups.map((group) => (
-                <View key={group.key} style={styles.historyGroup}>
-                  <Text style={styles.dayLabel}>{group.label}</Text>
-                  <DashboardCard style={styles.listCard}>
-                    {group.workouts.map((workout) => (
+        ) : historyFailed ? (
+          <Surface>
+            <TrainingErrorState
+              message={logbookErrorMessage(historyQuery.error)}
+              onRetry={() => void historyQuery.refetch()}
+            />
+          </Surface>
+        ) : workouts.length === 0 ? (
+          <Surface>
+            <TrainingEmptyState
+              title={hasActiveFilters ? 'No sessions match' : 'Your logbook starts here'}
+              description={
+                hasActiveFilters
+                  ? 'Try a wider date range or choose another exercise.'
+                  : 'Finish a session and every completed set will be saved here.'
+              }
+              actionLabel={hasActiveFilters ? 'Clear filters' : 'Go to workout'}
+              onAction={hasActiveFilters ? clearFilters : () => router.push('/(tabs)/workout')}
+            />
+          </Surface>
+        ) : (
+          <View style={styles.historyGroups}>
+            {groups.map((group) => (
+              <View key={group.key} style={styles.historyGroup}>
+                <Text variant="label" tone="muted">
+                  {group.label}
+                </Text>
+                <Surface padded={false}>
+                  {group.workouts.map((workout, index) => (
+                    <View key={workout.id}>
+                      {index > 0 ? <Divider /> : null}
                       <Pressable
-                        key={workout.id}
                         accessibilityRole="button"
                         accessibilityLabel={`${workout.name ?? 'Workout'}, ${workout.completedSetCount} completed sets, ${formatVolume(
                           workout.totalVolumeKg,
@@ -383,194 +405,144 @@ export default function LogbookScreen() {
                         onPress={() => router.push(`/logbook/${workout.id}`)}
                         style={({ pressed }) => [styles.historyRow, pressed && styles.pressed]}
                       >
+                        <Text variant="label" tone="muted" style={styles.historyIndex}>
+                          {String(index + 1).padStart(2, '0')}
+                        </Text>
                         <View style={styles.historyText}>
-                          <Text style={styles.historyName}>{workout.name ?? 'Workout'}</Text>
-                          <Text style={styles.historyMeta}>
+                          <Text variant="item">{workout.name ?? 'Workout'}</Text>
+                          <Text variant="caption" tone="muted">
                             {workout.exerciseCount}{' '}
                             {workout.exerciseCount === 1 ? 'exercise' : 'exercises'} ·{' '}
                             {workout.completedSetCount}{' '}
                             {workout.completedSetCount === 1 ? 'completed set' : 'completed sets'}
                           </Text>
                         </View>
-                        <Text style={styles.historyVolume}>
+                        <Text variant="caption" tone="secondary" style={styles.historyVolume}>
                           {workout.totalVolumeKg > 0
                             ? formatVolume(workout.totalVolumeKg, unit)
                             : 'No external load'}
                         </Text>
-                        <ChevronRight size={16} color={brand.cream400} strokeWidth={1.8} />
+                        <ChevronRight size={16} color={colors.textMuted} strokeWidth={1.8} />
                       </Pressable>
-                    ))}
-                  </DashboardCard>
-                </View>
-              ))}
+                    </View>
+                  ))}
+                </Surface>
+              </View>
+            ))}
 
-              {historyQuery.hasNextPage ? (
-                <DashboardActionButton
-                  title={historyQuery.isFetchingNextPage ? 'Loading' : 'Load older sessions'}
-                  variant="secondary"
-                  loading={historyQuery.isFetchingNextPage}
-                  onPress={() => void historyQuery.fetchNextPage()}
-                />
-              ) : null}
-            </View>
-          )}
+            {historyQuery.hasNextPage ? (
+              <Button
+                title={historyQuery.isFetchingNextPage ? 'Loading' : 'Load older sessions'}
+                variant="secondary"
+                loading={historyQuery.isFetchingNextPage}
+                onPress={() => void historyQuery.fetchNextPage()}
+                fullWidth
+              />
+            ) : null}
+          </View>
+        )}
 
-          {historyQuery.isFetching && !historyQuery.isPending && !historyQuery.isFetchingNextPage ? (
-            <View style={styles.refreshing}>
-              <ActivityIndicator color={brand.clay} />
-            </View>
-          ) : null}
-        </View>
+        {historyQuery.isFetching && !historyQuery.isPending && !historyQuery.isFetchingNextPage ? (
+          <View style={styles.refreshing}>
+            <ActivityIndicator color={colors.textSecondary} />
+          </View>
+        ) : null}
+      </View>
 
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-
-      <ExerciseFilterModal
-        visible={filterOpen}
-        exercises={exercises}
-        selectedId={exerciseId}
-        onSelect={setExerciseId}
-        onClose={() => setFilterOpen(false)}
-      />
-    </SafeAreaView>
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
   stack: {
-    gap: spacing.md,
+    gap: spacing[4],
+  },
+  card: {
+    gap: spacing[4],
   },
   section: {
-    marginTop: spacing.xl,
+    marginTop: spacing[8],
+    gap: spacing[3],
   },
   statGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    rowGap: spacing.lg,
-    columnGap: spacing.md,
-  },
-  cardHint: {
-    color: brand.cream400,
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: -spacing.sm,
-    marginBottom: spacing.md,
+    rowGap: spacing[5],
+    columnGap: spacing[4],
   },
   mutedText: {
-    color: brand.cream400,
-    fontSize: 13,
-    lineHeight: 20,
     flex: 1,
   },
   inlineEmpty: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: spacing.md,
+    gap: spacing[3],
   },
   listCard: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing[2],
   },
   chipWrap: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.sm,
+    gap: spacing[2],
   },
   filterRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
-    gap: spacing.sm,
-    marginBottom: spacing.md,
+    gap: spacing[2],
   },
   exerciseFilter: {
-    minHeight: 36,
-    maxWidth: 170,
+    minHeight: componentSizes.touchTarget,
+    maxWidth: 180,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: spacing.md,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-    borderColor: brand.hairline,
+    gap: spacing[1],
+    paddingHorizontal: spacing[3],
+    borderWidth: borderWidths.control,
+    borderRadius: radii.none,
   },
-  exerciseFilterActive: {
-    backgroundColor: brand.cream100,
-    borderColor: brand.cream100,
+  clearButton: {
+    minHeight: componentSizes.touchTarget,
+    justifyContent: 'center',
+    paddingHorizontal: spacing[2],
   },
-  exerciseFilterText: {
-    color: brand.cream300,
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  exerciseFilterTextActive: {
-    color: brand.wine950,
-  },
-  clearFilters: {
-    color: brand.clay,
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  staleNotice: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginBottom: spacing.md,
+  notice: {
+    marginBottom: spacing[4],
   },
   historyGroups: {
-    gap: spacing.lg,
+    gap: spacing[5],
   },
   historyGroup: {
-    gap: spacing.sm,
-  },
-  dayLabel: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
+    gap: spacing[2],
   },
   historyRow: {
-    minHeight: 64,
+    minHeight: 68,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
+    gap: spacing[3],
+    paddingHorizontal: spacing[4],
+    paddingVertical: spacing[2],
+  },
+  historyIndex: {
+    width: 24,
   },
   historyText: {
     flex: 1,
-    gap: 3,
-  },
-  historyName: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  historyMeta: {
-    color: brand.cream400,
-    fontSize: 12,
+    gap: spacing[1],
   },
   historyVolume: {
-    color: brand.cream300,
-    fontSize: 12,
     fontVariant: ['tabular-nums'],
   },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.7,
   },
   refreshing: {
-    paddingVertical: spacing.md,
+    paddingVertical: spacing[4],
     alignItems: 'center',
   },
   bottomSpacer: {
