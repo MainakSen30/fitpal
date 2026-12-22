@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ArrowLeft } from 'lucide-react-native';
 import {
   BuilderNameField,
-  DashboardActionButton,
-  DashboardErrorState,
-  DashboardSkeleton,
   ExerciseEntry,
   ExerciseRow,
 } from '../src/components/routines/RoutinesUI';
+import { Badge, Button, Heading, Screen, Surface, Text } from '../src/components/primitives';
+import {
+  TrainingErrorState,
+  TrainingSkeleton,
+} from '../src/components/training/TrainingUI';
 import { dashboardKeys } from '../src/lib/dashboard';
 import {
   addRoutineExercise,
@@ -34,11 +35,12 @@ import {
 } from '../src/lib/routines';
 import { useSessionSnapshot } from '../src/lib/session';
 import { weeklyPlanKeys } from '../src/lib/weekly-plan';
-import { brand, spacing } from '../src/theme/tokens';
+import { componentSizes, spacing, useTheme } from '../src/theme';
 
 export default function RoutineBuilderScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { colors } = useTheme();
   const params = useLocalSearchParams<{ id?: string | string[] }>();
   const editingId = Array.isArray(params.id) ? params.id[0] : params.id;
   const sessionState = useSessionSnapshot();
@@ -206,188 +208,169 @@ export default function RoutineBuilderScreen() {
   const isEditing = Boolean(editingId);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        keyboardDismissMode="on-drag"
-        refreshControl={
+    <Screen
+      keyboardAvoiding
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        keyboardDismissMode: 'on-drag',
+        refreshControl: (
           <RefreshControl
             refreshing={detailQuery.isFetching && isEditing}
             onRefresh={() => {
               if (isEditing && userId) void detailQuery.refetch();
             }}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
+        ),
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Back"
+        onPress={() => router.back()}
+        style={({ pressed }) => [styles.back, pressed && styles.pressed]}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back"
-          onPress={() => router.back()}
-          style={({ pressed }) => [styles.back, pressed && styles.pressed]}
-        >
-          <ArrowLeft size={18} color={brand.cream300} strokeWidth={1.6} />
-        </Pressable>
+        <ArrowLeft size={20} color={colors.textPrimary} strokeWidth={1.8} />
+      </Pressable>
 
-        <View style={styles.header}>
-          <Text style={styles.title}>{isEditing ? 'Edit routine' : 'New routine'}</Text>
-          <Text style={styles.description}>
-            Add exercises, set targets, then move them into the order you train.
-          </Text>
+      <View style={styles.header}>
+        <Text variant="label" tone="muted">
+          Routines
+        </Text>
+        <Heading variant="display">{isEditing ? 'Edit routine' : 'New routine'}</Heading>
+        <Text variant="body" tone="secondary">
+          Add exercises, set targets, then move them into the order you train.
+        </Text>
+      </View>
+
+      {isEditing && detailQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={92} label="Loading routine" />
+          <TrainingSkeleton height={120} label="Loading exercises" />
         </View>
-
-        {isEditing && detailQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={92} />
-            <DashboardSkeleton height={120} />
-          </View>
-        ) : isEditing && detailQuery.isError && !detailQuery.data ? (
-          <DashboardErrorState
+      ) : isEditing && detailQuery.isError && !detailQuery.data ? (
+        <Surface>
+          <TrainingErrorState
             message={routineErrorMessage(detailQuery.error)}
             onRetry={() => {
               if (userId) void detailQuery.refetch();
             }}
           />
-        ) : (
-          <View style={styles.stack}>
-            <BuilderNameField
-              value={name}
-              onChange={(value) => {
-                setName(value);
-                setNameTouched(true);
-              }}
-              error={nameTouched ? routineNameError(name) : null}
-            />
+        </Surface>
+      ) : (
+        <View style={styles.stack}>
+          <BuilderNameField
+            value={name}
+            onChange={(value) => {
+              setName(value);
+              setNameTouched(true);
+            }}
+            error={nameTouched ? routineNameError(name) : null}
+          />
 
-            <View style={styles.section}>
-              <View style={styles.sectionHeader}>
-                <Text style={styles.sectionTitle}>Exercises</Text>
-                <Text style={styles.sectionCount}>{drafts.length}</Text>
-              </View>
-
-              {drafts.map((draft, index) => (
-                <ExerciseRow
-                  key={draft.key}
-                  draft={draft}
-                  index={index}
-                  total={drafts.length}
-                  onChange={(patch) => updateDraft(draft.key, patch)}
-                  onMove={(direction) => moveDraft(index, direction)}
-                  onRemove={() => removeDraft(draft.key)}
-                />
-              ))}
-
-              {entryOpen ? (
-                <ExerciseEntry
-                  value={exerciseName}
-                  onChangeValue={(value) => {
-                    setExerciseName(value);
-                    setEntryError(null);
-                  }}
-                  error={entryError}
-                  matchedExisting={matchedExisting}
-                  suggestions={suggestions}
-                  loading={searchQuery.isFetching}
-                  onSubmit={() => addExercise(exerciseName)}
-                  onCancel={() => {
-                    setEntryOpen(false);
-                    setExerciseName('');
-                    setSearchTerm('');
-                    setEntryError(null);
-                  }}
-                />
-              ) : (
-                <DashboardActionButton
-                  title="Add exercise"
-                  variant="secondary"
-                  onPress={() => setEntryOpen(true)}
-                  style={styles.addExercise}
-                />
-              )}
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Heading variant="subtitle">Exercises</Heading>
+              <Badge label={String(drafts.length)} tone="neutral" />
             </View>
 
-            {formError ? <Text style={styles.formError}>{formError}</Text> : null}
+            {drafts.map((draft, index) => (
+              <ExerciseRow
+                key={draft.key}
+                draft={draft}
+                index={index}
+                total={drafts.length}
+                onChange={(patch) => updateDraft(draft.key, patch)}
+                onMove={(direction) => moveDraft(index, direction)}
+                onRemove={() => removeDraft(draft.key)}
+              />
+            ))}
 
-            <DashboardActionButton
-              title={isEditing ? 'Save routine' : 'Create routine'}
-              onPress={submit}
-              loading={saveMutation.isPending}
-              disabled={saveMutation.isPending}
-            />
+            {entryOpen ? (
+              <ExerciseEntry
+                value={exerciseName}
+                onChangeValue={(value) => {
+                  setExerciseName(value);
+                  setEntryError(null);
+                }}
+                error={entryError}
+                matchedExisting={matchedExisting}
+                suggestions={suggestions}
+                loading={searchQuery.isFetching}
+                onSubmit={() => addExercise(exerciseName)}
+                onCancel={() => {
+                  setEntryOpen(false);
+                  setExerciseName('');
+                  setSearchTerm('');
+                  setEntryError(null);
+                }}
+              />
+            ) : (
+              <Button
+                title="Add exercise"
+                variant="secondary"
+                onPress={() => setEntryOpen(true)}
+                fullWidth
+              />
+            )}
           </View>
-        )}
-      </ScrollView>
-    </SafeAreaView>
+
+          {formError ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              variant="bodySmall"
+              style={{ color: colors.accentSecondary }}
+            >
+              {formError}
+            </Text>
+          ) : null}
+
+          <Button
+            title={isEditing ? 'Save routine' : 'Create routine'}
+            onPress={submit}
+            loading={saveMutation.isPending}
+            disabled={saveMutation.isPending}
+            fullWidth
+          />
+        </View>
+      )}
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.xxl,
+    paddingBottom: spacing[8],
   },
   back: {
     alignSelf: 'flex-start',
-    marginTop: spacing.lg,
-    marginBottom: spacing.lg,
-    padding: spacing.xs,
+    marginTop: spacing[4],
+    marginBottom: spacing[4],
+    width: componentSizes.touchTarget,
+    height: componentSizes.touchTarget,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   pressed: {
-    opacity: 0.75,
+    opacity: 0.7,
   },
   header: {
-    marginBottom: spacing.xl,
-  },
-  title: {
-    color: brand.cream100,
-    fontSize: 26,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-  },
-  description: {
-    color: brand.cream300,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: spacing.sm,
+    marginBottom: spacing[6],
+    gap: spacing[2],
   },
   stack: {
-    gap: spacing.lg,
+    gap: spacing[5],
   },
   section: {
-    gap: spacing.md,
+    gap: spacing[3],
   },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-  },
-  sectionTitle: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  sectionCount: {
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-  },
-  addExercise: {
-    minHeight: 48,
-  },
-  formError: {
-    color: brand.clay,
-    fontSize: 13,
+    gap: spacing[3],
   },
 });
