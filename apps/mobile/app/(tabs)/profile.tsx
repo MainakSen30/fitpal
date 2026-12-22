@@ -1,6 +1,5 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { router } from 'expo-router';
-import { LogOut } from 'lucide-react-native';
 import {
   Avatar,
   FeedbackBanner,
@@ -11,13 +10,15 @@ import {
   ProfileScreenShell,
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
+import { Badge, Heading, Text } from '../../src/components/primitives';
 import { useNutritionQuery, useProfileLogout, useProfileQuery } from '../../src/components/profile/useProfileData';
 import { calculateAge, calculateBmi, displayWeight, goalLabel } from '../../src/lib/profile';
-import { brand, spacing } from '../../src/theme/tokens';
+import { spacing, useTheme } from '../../src/theme';
 
 const valueOrNotSet = (value: string | null | undefined) => value?.trim() || 'Not set';
 
 export default function ProfileScreen() {
+  const { colors } = useTheme();
   const profileQuery = useProfileQuery();
   const nutritionQuery = useNutritionQuery();
   const { confirm: confirmLogout, busy: logoutBusy } = useProfileLogout();
@@ -28,7 +29,7 @@ export default function ProfileScreen() {
 
   return (
     <ProfileScreenShell
-      eyebrow="PROFILE"
+      eyebrow="Profile"
       title="Your notebook"
       description="Identity, body context, goals and account control in one place."
       loading={profileQuery.isPending}
@@ -45,21 +46,32 @@ export default function ProfileScreen() {
     >
       {profile ? (
         <View style={styles.stack}>
-          <ProfileCard style={styles.identityCard}>
+          <ProfileCard shadow="lg" style={styles.identityCard}>
             <View style={styles.identityTop}>
               <Avatar name={profile.name} uri={profile.avatarUrl} />
               <View style={styles.identityText}>
-                <Text style={styles.identityName}>{profile.name}</Text>
-                <Text style={styles.identityEmail}>{profile.email}</Text>
-                <Text style={styles.identityStatus}>
-                  {profile.emailVerified ? 'Email verified' : 'Email not verified'}
+                <Heading variant="title" numberOfLines={2}>
+                  {profile.name}
+                </Heading>
+                <Text variant="bodySmall" tone="secondary" numberOfLines={1}>
+                  {profile.email}
                 </Text>
+                <Badge
+                  label={profile.emailVerified ? 'Email verified' : 'Email not verified'}
+                  tone={profile.emailVerified ? 'primary' : 'highlight'}
+                />
               </View>
             </View>
-            <View style={styles.goalLine}>
-              <Text style={styles.goalCaption}>CURRENT GOAL</Text>
-              <Text style={styles.goalValue}>
-                {nutrition ? goalLabel(nutrition.nutritionGoal) : nutritionQuery.isPending ? 'Loading…' : 'Not set'}
+            <View style={[styles.goalLine, { borderTopColor: colors.divider }]}>
+              <Text variant="label" tone="muted">
+                Current goal
+              </Text>
+              <Text variant="item">
+                {nutrition
+                  ? goalLabel(nutrition.nutritionGoal)
+                  : nutritionQuery.isPending
+                    ? 'Loading…'
+                    : 'Not set'}
               </Text>
             </View>
           </ProfileCard>
@@ -76,7 +88,7 @@ export default function ProfileScreen() {
           ) : null}
 
           <View style={styles.section}>
-            <SectionTitle title="Identity & body" />
+            <SectionTitle index={1} title="Identity & body" />
             <ProfileCard>
               <ProfileRow
                 label="Name"
@@ -122,7 +134,7 @@ export default function ProfileScreen() {
           </View>
 
           <View style={styles.section}>
-            <SectionTitle title="Goals & nutrition" />
+            <SectionTitle index={2} title="Goals & nutrition" />
             <ProfileCard>
               <ProfileRow
                 label="Fitness goal"
@@ -147,7 +159,7 @@ export default function ProfileScreen() {
           </View>
 
           <View style={styles.section}>
-            <SectionTitle title="App & account" />
+            <SectionTitle index={3} title="App & account" />
             <ProfileCard>
               <ProfileRow
                 label="Preferences"
@@ -159,17 +171,23 @@ export default function ProfileScreen() {
                 value={profile.phoneVerified ? 'Phone verified' : valueOrNotSet(profile.phone)}
                 onPress={() => router.push('/profile/security')}
               />
-              <ProfileRow label="About" value="FitPal · version 1.0.0" onPress={() => router.push('/profile/security')} />
+              <ProfileRow
+                label="About"
+                value="FitPal · version 1.0.0"
+                onPress={() => router.push('/profile/security')}
+              />
             </ProfileCard>
           </View>
 
           <ProfileActionButton
-            title="Sign out"
+            title={logoutBusy ? 'Signing out…' : 'Sign out'}
             variant="secondary"
             loading={logoutBusy}
             disabled={logoutBusy}
             onPress={confirmLogout}
           />
+
+          <View style={styles.bottomSpacer} />
         </View>
       ) : null}
     </ProfileScreenShell>
@@ -177,26 +195,42 @@ export default function ProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.xl },
-  identityCard: { paddingVertical: spacing.lg },
-  identityTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  identityText: { flex: 1, gap: 4 },
-  identityName: { color: brand.cream100, fontSize: 20, fontWeight: '500' },
-  identityEmail: { color: brand.cream300, fontSize: 13 },
-  identityStatus: { color: brand.cream400, fontSize: 12 },
+  stack: {
+    gap: spacing[6],
+  },
+  identityCard: {
+    gap: spacing[4],
+  },
+  identityTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[4],
+  },
+  identityText: {
+    flex: 1,
+    gap: spacing[2],
+    alignItems: 'flex-start',
+  },
   goalLine: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: spacing.md,
-    marginTop: spacing.lg,
-    paddingTop: spacing.md,
+    gap: spacing[3],
+    paddingTop: spacing[4],
     borderTopWidth: 1,
-    borderTopColor: brand.divider,
   },
-  goalCaption: { color: brand.clay, fontSize: 11, letterSpacing: 1.2 },
-  goalValue: { color: brand.cream100, fontSize: 15, fontWeight: '500' },
-  feedback: { gap: spacing.sm },
-  section: { gap: spacing.sm },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  feedback: {
+    gap: spacing[2],
+  },
+  section: {
+    gap: spacing[3],
+  },
+  metrics: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[3],
+  },
+  bottomSpacer: {
+    height: 96,
+  },
 });
