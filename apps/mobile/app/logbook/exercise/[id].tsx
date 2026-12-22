@@ -1,16 +1,15 @@
 import React, { useMemo, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Check, ChevronRight, Minus } from 'lucide-react-native';
+import { Badge, Divider, Heading, Screen, Surface, Text } from '../../../src/components/primitives';
 import {
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSectionHeader,
-  DashboardSkeleton,
-} from '../../../src/components/dashboard/DashboardUI';
+  SectionHeading,
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingSkeleton,
+} from '../../../src/components/training/TrainingUI';
 import {
   LogbookChip,
   LogbookHeader,
@@ -33,7 +32,7 @@ import {
   type ComparisonTone,
 } from '../../../src/lib/logbook';
 import { useSessionSnapshot } from '../../../src/lib/session';
-import { brand, spacing } from '../../../src/theme/tokens';
+import { borderWidths, spacing, useTheme } from '../../../src/theme';
 
 const METRICS: ChartMetric[] = ['topWeight', 'volume', 'reps'];
 
@@ -44,8 +43,16 @@ const COMPARISON_LABELS: Record<ComparisonTone, string> = {
   insufficient: 'Not comparable',
 };
 
+const COMPARISON_TONES: Record<ComparisonTone, 'primary' | 'tertiary' | 'highlight' | 'neutral'> = {
+  improved: 'primary',
+  steady: 'tertiary',
+  mixed: 'highlight',
+  insufficient: 'neutral',
+};
+
 export default function ExerciseHistoryScreen() {
   const router = useRouter();
+  const { colors } = useTheme();
   const { id } = useLocalSearchParams<{ id: string }>();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id ?? 'anonymous';
@@ -85,305 +92,255 @@ export default function ExerciseHistoryScreen() {
     };
   }, [sessions, data]);
 
+  const trendTone =
+    trend.kind === 'improving'
+      ? 'primary'
+      : trend.kind === 'declining'
+        ? 'secondary'
+        : trend.kind === 'maintaining'
+          ? 'tertiary'
+          : 'neutral';
+
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        <LogbookHeader
-          eyebrow="Exercise history"
-          title={data?.exercise.name ?? 'Exercise'}
-          description={
-            summary
-              ? `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'} · latest ${summary.latestDate}`
-              : 'Completed sessions only.'
-          }
-          onBack={() => router.back()}
-        />
+    <Screen contentContainerStyle={styles.scrollContent}>
+      <LogbookHeader
+        eyebrow="Exercise history"
+        title={data?.exercise.name ?? 'Exercise'}
+        description={
+          summary
+            ? `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'} · latest ${summary.latestDate}`
+            : 'Completed sessions only.'
+        }
+        onBack={() => router.back()}
+      />
 
-        {performanceQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={110} />
-            <DashboardSkeleton height={160} />
-            <DashboardSkeleton height={180} />
-          </View>
-        ) : performanceQuery.isError && !data ? (
-          <DashboardCard>
-            <DashboardErrorState
-              message={logbookErrorMessage(performanceQuery.error)}
-              onRetry={() => void performanceQuery.refetch()}
-            />
-          </DashboardCard>
-        ) : sessions.length === 0 ? (
-          <DashboardCard>
-            <DashboardEmptyState
-              title="No completed sessions yet"
-              description="This exercise has no completed sets in your logbook. Finish a session with it to start the history."
-              actionLabel="Go to workout"
-              onAction={() => router.push('/(tabs)/workout')}
-            />
-          </DashboardCard>
-        ) : (
-          <View style={styles.stack}>
-            <DashboardCard>
-              <View style={styles.trendHead}>
-                <Text style={styles.cardEyebrow}>Trend</Text>
-                <Text style={[styles.trendLabel, trend.kind === 'improving' && styles.trendUp]}>
-                  {trend.label}
-                </Text>
-              </View>
-              <Text style={styles.cardDetail}>{trend.detail}</Text>
-            </DashboardCard>
+      {performanceQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={110} label="Loading trend" />
+          <TrainingSkeleton height={160} label="Loading comparison" />
+          <TrainingSkeleton height={180} label="Loading progress chart" />
+        </View>
+      ) : performanceQuery.isError && !data ? (
+        <Surface>
+          <TrainingErrorState
+            message={logbookErrorMessage(performanceQuery.error)}
+            onRetry={() => void performanceQuery.refetch()}
+          />
+        </Surface>
+      ) : sessions.length === 0 ? (
+        <Surface>
+          <TrainingEmptyState
+            title="No completed sessions yet"
+            description="This exercise has no completed sets in your logbook. Finish a session with it to start the history."
+            actionLabel="Go to workout"
+            onAction={() => router.push('/(tabs)/workout')}
+          />
+        </Surface>
+      ) : (
+        <View style={styles.stack}>
+          <Surface style={styles.card}>
+            <View style={styles.trendHead}>
+              <Text variant="label" tone="muted">
+                Trend
+              </Text>
+              <Badge label={trend.label} tone={trendTone} />
+            </View>
+            <Text variant="bodySmall" tone="secondary">
+              {trend.detail}
+            </Text>
+          </Surface>
 
-            <DashboardCard>
-              <View style={styles.trendHead}>
-                <Text style={styles.cardEyebrow}>Latest vs previous</Text>
-                {comparison ? (
-                  <Text style={styles.comparisonBadge}>
-                    {COMPARISON_LABELS[comparison.tone]}
-                  </Text>
-                ) : null}
-              </View>
+          <Surface style={styles.card}>
+            <View style={styles.trendHead}>
+              <Text variant="label" tone="muted">
+                Latest vs previous
+              </Text>
               {comparison ? (
-                <>
-                  <Text style={styles.comparisonHeadline}>{comparison.headline}</Text>
-                  <Text style={styles.cardDetail}>{comparison.detail}</Text>
-                </>
-              ) : (
-                <>
-                  <Text style={styles.comparisonHeadline}>One session logged</Text>
-                  <Text style={styles.cardDetail}>
-                    Complete this exercise again to compare like-for-like.
-                  </Text>
-                </>
-              )}
-            </DashboardCard>
-
-            <DashboardCard>
-              <DashboardSectionHeader title="Progress" />
-              <View style={styles.metricRow}>
-                {METRICS.map((option) => (
-                  <LogbookChip
-                    key={option}
-                    label={CHART_METRIC_LABELS[option]}
-                    active={metric === option}
-                    onPress={() => setMetric(option)}
-                    accessibilityLabel={`Chart ${CHART_METRIC_LABELS[option]}`}
-                  />
-                ))}
-              </View>
-              {chart ? <MiniBarChart series={chart} /> : null}
-            </DashboardCard>
-
-            <View>
-              <DashboardSectionHeader title="Sessions" />
-              <View style={styles.stack}>
-                {sessions.map((session) => {
-                  const sessionSummary = summarizeSession(session);
-                  return (
-                    <DashboardCard key={`${session.workoutId}:${session.completedAt}`}>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`View the ${
-                          session.workoutName ?? 'workout'
-                        } session from ${formatShortDate(
-                          session.completedAt,
-                          data?.timezone ?? timezone,
-                        )}`}
-                        onPress={() => router.push(`/logbook/${session.workoutId}`)}
-                        style={({ pressed }) => [styles.sessionHead, pressed && styles.pressed]}
-                      >
-                        <View style={styles.sessionHeadText}>
-                          <Text style={styles.sessionDate}>
-                            {formatShortDate(session.completedAt, data?.timezone ?? timezone)}
-                          </Text>
-                          <Text style={styles.sessionName}>{session.workoutName ?? 'Workout'}</Text>
-                        </View>
-                        <View style={styles.sessionMetrics}>
-                          <Text style={styles.sessionMetric}>
-                            {sessionSummary.topWeightKg !== null
-                              ? setSummary(
-                                  sessionSummary.topReps,
-                                  sessionSummary.topWeightKg,
-                                  unit,
-                                )
-                              : `${sessionSummary.totalReps} reps`}
-                          </Text>
-                          <Text style={styles.sessionVolume}>
-                            {sessionSummary.volumeKg > 0
-                              ? formatVolume(sessionSummary.volumeKg, unit)
-                              : 'No external load'}
-                          </Text>
-                        </View>
-                        <ChevronRight size={16} color={brand.cream400} strokeWidth={1.8} />
-                      </Pressable>
-
-                      {session.sets.map((set) => (
-                        <View
-                          key={set.setNumber}
-                          accessible
-                          accessibilityLabel={`Set ${set.setNumber}. ${setSummary(
-                            set.reps,
-                            set.weightKg,
-                            unit,
-                          )}. ${set.completed ? 'Completed' : 'Not completed'}.`}
-                          style={styles.setRow}
-                        >
-                          <Text style={styles.setNumber}>{set.setNumber}</Text>
-                          <Text style={[styles.setDetail, !set.completed && styles.setDetailSkipped]}>
-                            {setSummary(set.reps, set.weightKg, unit)}
-                          </Text>
-                          {set.completed ? (
-                            <Check size={15} color={brand.clay} strokeWidth={2} />
-                          ) : (
-                            <Minus size={15} color={brand.cream400} strokeWidth={1.8} />
-                          )}
-                        </View>
-                      ))}
-                    </DashboardCard>
-                  );
-                })}
-              </View>
-              {sessions.length === 50 ? (
-                <Text style={styles.limitNote}>Showing the 50 most recent sessions.</Text>
+                <Badge
+                  label={COMPARISON_LABELS[comparison.tone]}
+                  tone={COMPARISON_TONES[comparison.tone]}
+                />
               ) : null}
             </View>
-          </View>
-        )}
+            {comparison ? (
+              <>
+                <Heading variant="subtitle">{comparison.headline}</Heading>
+                <Text variant="bodySmall" tone="secondary">
+                  {comparison.detail}
+                </Text>
+              </>
+            ) : (
+              <>
+                <Heading variant="subtitle">One session logged</Heading>
+                <Text variant="bodySmall" tone="secondary">
+                  Complete this exercise again to compare like-for-like.
+                </Text>
+              </>
+            )}
+          </Surface>
 
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
+          <Surface style={styles.card}>
+            <SectionHeading title="Progress" />
+            <View style={styles.metricRow}>
+              {METRICS.map((option) => (
+                <LogbookChip
+                  key={option}
+                  label={CHART_METRIC_LABELS[option]}
+                  active={metric === option}
+                  onPress={() => setMetric(option)}
+                  accessibilityLabel={`Chart ${CHART_METRIC_LABELS[option]}`}
+                />
+              ))}
+            </View>
+            {chart ? <MiniBarChart series={chart} /> : null}
+          </Surface>
+
+          <View style={styles.sessions}>
+            <SectionHeading title="Sessions" />
+            {sessions.map((session, index) => {
+              const sessionSummary = summarizeSession(session);
+              return (
+                <Surface key={`${session.workoutId}:${session.completedAt}`} style={styles.sessionCard}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`View the ${
+                      session.workoutName ?? 'workout'
+                    } session from ${formatShortDate(
+                      session.completedAt,
+                      data?.timezone ?? timezone,
+                    )}`}
+                    onPress={() => router.push(`/logbook/${session.workoutId}`)}
+                    style={({ pressed }) => [styles.sessionHead, pressed && styles.pressed]}
+                  >
+                    <Text variant="label" tone="muted">
+                      {String(index + 1).padStart(2, '0')}
+                    </Text>
+                    <View style={styles.sessionHeadText}>
+                      <Text variant="item">
+                        {formatShortDate(session.completedAt, data?.timezone ?? timezone)}
+                      </Text>
+                      <Text variant="caption" tone="muted">
+                        {session.workoutName ?? 'Workout'}
+                      </Text>
+                    </View>
+                    <View style={styles.sessionMetrics}>
+                      <Text variant="caption" tone="primary">
+                        {sessionSummary.topWeightKg !== null
+                          ? setSummary(sessionSummary.topReps, sessionSummary.topWeightKg, unit)
+                          : `${sessionSummary.totalReps} reps`}
+                      </Text>
+                      <Text variant="caption" tone="muted">
+                        {sessionSummary.volumeKg > 0
+                          ? formatVolume(sessionSummary.volumeKg, unit)
+                          : 'No external load'}
+                      </Text>
+                    </View>
+                    <ChevronRight size={16} color={colors.textMuted} strokeWidth={1.8} />
+                  </Pressable>
+
+                  {session.sets.map((set) => (
+                    <View
+                      key={set.setNumber}
+                      accessible
+                      accessibilityLabel={`Set ${set.setNumber}. ${setSummary(
+                        set.reps,
+                        set.weightKg,
+                        unit,
+                      )}. ${set.completed ? 'Completed' : 'Not completed'}.`}
+                      style={[styles.setRow, { borderTopColor: colors.divider }]}
+                    >
+                      <Text variant="label" tone="muted" style={styles.setNumber}>
+                        {set.setNumber}
+                      </Text>
+                      <Text
+                        variant="bodySmall"
+                        tone={set.completed ? 'primary' : 'muted'}
+                        style={styles.setDetail}
+                      >
+                        {setSummary(set.reps, set.weightKg, unit)}
+                      </Text>
+                      {set.completed ? (
+                        <Check size={15} color={colors.accentPrimary} strokeWidth={2.5} />
+                      ) : (
+                        <Minus size={15} color={colors.textMuted} strokeWidth={1.8} />
+                      )}
+                    </View>
+                  ))}
+                </Surface>
+              );
+            })}
+            {sessions.length === 50 ? (
+              <Text variant="caption" tone="muted">
+                Showing the 50 most recent sessions.
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      )}
+
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
   stack: {
-    gap: spacing.md,
+    gap: spacing[4],
+  },
+  card: {
+    gap: spacing[3],
   },
   trendHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: spacing.md,
-    marginBottom: spacing.sm,
-  },
-  cardEyebrow: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.8,
-    textTransform: 'uppercase',
-  },
-  trendLabel: {
-    color: brand.cream100,
-    fontSize: 14,
-    fontWeight: '500',
-  },
-  trendUp: {
-    color: brand.clay,
-  },
-  cardDetail: {
-    color: brand.cream300,
-    fontSize: 13,
-    lineHeight: 20,
-  },
-  comparisonHeadline: {
-    color: brand.cream100,
-    fontSize: 16,
-    fontWeight: '500',
-    marginBottom: spacing.xs,
-  },
-  comparisonBadge: {
-    color: brand.clay,
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.4,
+    gap: spacing[3],
   },
   metricRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: spacing.sm,
-    marginBottom: spacing.md,
+    gap: spacing[2],
+  },
+  sessions: {
+    gap: spacing[3],
+    marginTop: spacing[2],
+  },
+  sessionCard: {
+    gap: spacing[2],
   },
   sessionHead: {
-    minHeight: 44,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    marginBottom: spacing.sm,
+    gap: spacing[3],
   },
   sessionHeadText: {
     flex: 1,
-    gap: 2,
-  },
-  sessionDate: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  sessionName: {
-    color: brand.cream400,
-    fontSize: 12,
+    gap: spacing[1],
   },
   sessionMetrics: {
     alignItems: 'flex-end',
-    gap: 2,
-  },
-  sessionMetric: {
-    color: brand.clay,
-    fontSize: 13,
-    fontWeight: '500',
-    fontVariant: ['tabular-nums'],
-  },
-  sessionVolume: {
-    color: brand.cream400,
-    fontSize: 11,
-    fontVariant: ['tabular-nums'],
+    gap: spacing[1],
   },
   setRow: {
-    minHeight: 40,
+    minHeight: 44,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.md,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: brand.divider,
+    gap: spacing[3],
+    borderTopWidth: borderWidths.hairline,
   },
   setNumber: {
     width: 20,
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
   },
   setDetail: {
     flex: 1,
-    color: brand.cream100,
-    fontSize: 13,
     fontVariant: ['tabular-nums'],
   },
-  setDetailSkipped: {
-    color: brand.cream400,
-  },
-  limitNote: {
-    color: brand.cream400,
-    fontSize: 11,
-    marginTop: spacing.md,
-  },
   pressed: {
-    opacity: 0.78,
+    opacity: 0.7,
   },
   bottomSpacer: {
     height: 120,
