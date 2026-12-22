@@ -46,13 +46,19 @@ describe('UI-10 routines and training management shell', () => {
     expect(weekly).not.toContain('<ScrollView');
   });
 
+  it('uses the shared square back control on every routine screen', () => {
+    for (const source of [detail, builder, weekly]) {
+      expect(source).toContain('<BackButton');
+    }
+    expect(ui).toContain('componentSizes.touchTarget');
+  });
+
   it('uses UI-07 primitives instead of legacy wine tokens and root-owned status bars', () => {
     for (const source of [routines, detail, builder, weekly, ui]) {
       expect(source).not.toContain('theme/tokens');
       expect(source).not.toContain('StatusBar');
     }
     expect(ui).not.toContain('DashboardUI');
-    expect(ui).toContain('componentSizes.touchTarget');
     expect(ui).toContain('hardShadow');
   });
 });
