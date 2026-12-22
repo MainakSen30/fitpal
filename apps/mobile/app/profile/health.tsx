@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, StyleSheet, Text, View } from 'react-native';
+import { Alert, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -12,6 +12,7 @@ import {
   SectionTitle,
 } from '../../src/components/profile/ProfileUI';
 import { useProfileDraft, useProfileQuery } from '../../src/components/profile/useProfileData';
+import { Text } from '../../src/components/primitives';
 import {
   calculateAge,
   calculateBmi,
@@ -25,7 +26,7 @@ import {
   validateProfileDraft,
   type ProfileDraft,
 } from '../../src/lib/profile';
-import { brand, spacing } from '../../src/theme/tokens';
+import { spacing } from '../../src/theme';
 
 export default function HealthProfileScreen() {
   const router = useRouter();
@@ -118,13 +119,13 @@ export default function HealthProfileScreen() {
               ) : null}
             </View>
           ) : (
-            <Text style={styles.emptyNote}>
+            <Text variant="bodySmall" tone="muted">
               Add height, weight, date of birth and sex to see body estimates. Nothing is guessed.
             </Text>
           )}
 
           <ProfileCard>
-            <SectionTitle title="Measurements" />
+            <SectionTitle index={1} title="Measurements" />
             <ProfileField
               label="Height"
               value={draft.heightCm}
@@ -155,8 +156,10 @@ export default function HealthProfileScreen() {
           </ProfileCard>
 
           <ProfileCard>
-            <SectionTitle title="Health notes" />
-            <Text style={styles.privacyNote}>Private to your account. Only you can read these notes.</Text>
+            <SectionTitle index={2} title="Health notes" />
+            <Text variant="caption" tone="muted" style={styles.privacyNote}>
+              Private to your account. Only you can read these notes.
+            </Text>
             <ProfileField
               label="Injuries"
               value={draft.injuries}
@@ -191,7 +194,11 @@ export default function HealthProfileScreen() {
             />
           </ProfileCard>
 
-          {dirty ? <Text style={styles.dirty}>Unsaved changes</Text> : null}
+          {dirty ? (
+            <Text variant="caption" tone="muted">
+              Unsaved changes
+            </Text>
+          ) : null}
           <View style={styles.actions}>
             <ProfileActionButton
               title="Save changes"
@@ -213,10 +220,8 @@ export default function HealthProfileScreen() {
 }
 
 const styles = StyleSheet.create({
-  stack: { gap: spacing.md },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  emptyNote: { color: brand.cream400, fontSize: 13, lineHeight: 19 },
-  privacyNote: { color: brand.cream400, fontSize: 12, lineHeight: 18, marginBottom: spacing.md },
-  dirty: { color: brand.cream400, fontSize: 12 },
-  actions: { gap: spacing.sm },
+  stack: { gap: spacing[4] },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing[3] },
+  privacyNote: { marginBottom: spacing[3] },
+  actions: { gap: spacing[3] },
 });
