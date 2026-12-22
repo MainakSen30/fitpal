@@ -1,18 +1,16 @@
-import { useCallback, useState, type ReactNode } from 'react';
-import { Alert, Pressable, RefreshControl, ScrollView, StatusBar, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useCallback, useState } from 'react';
+import { Alert, RefreshControl, StyleSheet, View } from 'react-native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
+import { RoutineAddButton, RoutineCard } from '../../src/components/routines/RoutinesUI';
+import { Button, Divider, Heading, Screen, Surface, Text } from '../../src/components/primitives';
 import {
-  DashboardActionButton,
-  DashboardCard,
-  DashboardEmptyState,
-  DashboardErrorState,
-  DashboardSectionHeader,
-  DashboardSkeleton,
-  RoutineAddButton,
-  RoutineCard,
-} from '../../src/components/routines/RoutinesUI';
+  SectionHeading,
+  TrainingEmptyState,
+  TrainingErrorState,
+  TrainingNotice,
+  TrainingSkeleton,
+} from '../../src/components/training/TrainingUI';
 import { dashboardKeys, startRoutineWorkout } from '../../src/lib/dashboard';
 import {
   deleteRoutine,
@@ -30,12 +28,15 @@ import {
   weeklyPlanErrorMessage,
   weeklyPlanKeys,
 } from '../../src/lib/weekly-plan';
+import { useConnectivity } from '../../src/lib/connectivity';
 import { useSessionSnapshot } from '../../src/lib/session';
-import { brand, spacing } from '../../src/theme/tokens';
+import { borderWidths, spacing, useTheme } from '../../src/theme';
 
 export default function RoutinesScreen() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { colors } = useTheme();
+  const connectivity = useConnectivity();
   const sessionState = useSessionSnapshot();
   const userId = sessionState.user?.id ?? 'anonymous';
   const enabled = sessionState.status === 'authenticated' && userId !== 'anonymous';
@@ -105,93 +106,123 @@ export default function RoutinesScreen() {
     (listQuery.isError && listQuery.data !== undefined);
 
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
-      <StatusBar barStyle="light-content" />
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        refreshControl={
+    <Screen
+      contentContainerStyle={styles.scrollContent}
+      scrollViewProps={{
+        keyboardShouldPersistTaps: 'handled',
+        refreshControl: (
           <RefreshControl
             refreshing={planQuery.isFetching || listQuery.isFetching}
             onRefresh={() => void refresh()}
-            tintColor={brand.cream300}
+            tintColor={colors.textSecondary}
+            colors={[colors.accentPrimary]}
+            progressBackgroundColor={colors.surface1}
           />
-        }
-      >
-        <View style={styles.header}>
-          <Text style={styles.title}>Weekly plan</Text>
-          <Text style={styles.description}>
-            Your week, one session at a time. Plan the days you can repeat, then train what is on today.
+        ),
+      }}
+    >
+      <View style={styles.header}>
+        <Text variant="label" tone="muted">
+          Training
+        </Text>
+        <Heading variant="display">Weekly plan</Heading>
+        <Text variant="body" tone="secondary">
+          Your week, one session at a time. Plan the days you can repeat, then train what is on today.
+        </Text>
+        {plan ? (
+          <Text variant="caption" tone="muted">
+            {plan.trainingDays} workout day{plan.trainingDays === 1 ? '' : 's'} ·{' '}
+            {7 - plan.trainingDays} rest day{7 - plan.trainingDays === 1 ? '' : 's'}
           </Text>
-          {plan ? (
-            <Text style={styles.count}>
-              {plan.trainingDays} workout day{plan.trainingDays === 1 ? '' : 's'} ·{' '}
-              {7 - plan.trainingDays} rest day{7 - plan.trainingDays === 1 ? '' : 's'}
-            </Text>
-          ) : null}
-        </View>
-
-        {staleRefreshFailed ? (
-          <Pressable accessibilityRole="button" onPress={() => void refresh()} style={styles.refreshNotice}>
-            <Text style={styles.refreshNoticeText}>Refresh failed. Showing saved data. Try again</Text>
-          </Pressable>
         ) : null}
+      </View>
 
-        {planQuery.isPending ? (
-          <View style={styles.stack}>
-            <DashboardSkeleton height={92} />
-            <DashboardSkeleton height={280} />
-          </View>
-        ) : planFailed ? (
-          <DashboardCardWrap>
-            <DashboardErrorState
-              message={weeklyPlanErrorMessage(planQuery.error)}
-              onRetry={() => void planQuery.refetch()}
-            />
-          </DashboardCardWrap>
-        ) : !plan ? (
-          <DashboardCardWrap>
-            <DashboardEmptyState
-              title="Build your week"
-              description="Choose how many days you can train, set the rest, and give each workout its exercises."
-              actionLabel="Create weekly plan"
-              onAction={openBuilder}
-            />
-          </DashboardCardWrap>
-        ) : (
-          <View style={styles.stack}>
-            <DashboardCard style={styles.planCard}>
-              {plan.days.map((day) => {
-                const today = response?.todayWeekday === day.weekday;
-                return (
+      {connectivity === 'offline' ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="info"
+            title="Offline"
+            message="Showing saved routines. Creating, editing or starting a workout needs a connection."
+          />
+        </View>
+      ) : null}
+
+      {staleRefreshFailed ? (
+        <View style={styles.notice}>
+          <TrainingNotice
+            tone="danger"
+            title="Refresh failed"
+            message="Showing saved data."
+            actionLabel="Try again"
+            onAction={() => void refresh()}
+          />
+        </View>
+      ) : null}
+
+      {planQuery.isPending ? (
+        <View style={styles.stack}>
+          <TrainingSkeleton height={92} label="Loading weekly plan" />
+          <TrainingSkeleton height={280} label="Loading training days" />
+        </View>
+      ) : planFailed ? (
+        <Surface>
+          <TrainingErrorState
+            message={weeklyPlanErrorMessage(planQuery.error)}
+            onRetry={() => void planQuery.refetch()}
+          />
+        </Surface>
+      ) : !plan ? (
+        <Surface>
+          <TrainingEmptyState
+            title="Build your week"
+            description="Choose how many days you can train, set the rest, and give each workout its exercises."
+            actionLabel="Create weekly plan"
+            onAction={openBuilder}
+          />
+        </Surface>
+      ) : (
+        <View style={styles.stack}>
+          <Surface padded={false} style={styles.planCard}>
+            {plan.days.map((day, index) => {
+              const today = response?.todayWeekday === day.weekday;
+              return (
+                <View key={day.weekday}>
+                  {index > 0 ? <Divider /> : null}
                   <View
-                    key={day.weekday}
                     accessible
                     accessibilityLabel={`${weekdayLabel(day.weekday, true)}: ${
                       day.routine
                         ? `${day.routine.name}, ${day.routine.exercises.length} exercises, ${totalPlannedSets(day.routine)} planned sets`
                         : 'Rest day'
                     }${today ? ', today' : ''}`}
-                    style={[styles.ledgerRow, today && styles.ledgerRowToday]}
+                    style={[
+                      styles.ledgerRow,
+                      {
+                        borderLeftColor: today ? colors.accentPrimary : 'transparent',
+                        backgroundColor: today ? colors.surface2 : colors.surface1,
+                      },
+                    ]}
                   >
                     <View style={styles.ledgerDay}>
-                      <Text style={[styles.ledgerLabel, today && styles.ledgerLabelToday]}>
+                      <Text variant="label" tone={today ? 'primary' : 'muted'}>
                         {weekdayLabel(day.weekday)}
                       </Text>
-                      {today ? <Text style={styles.todayTag}>Today</Text> : null}
+                      {today ? (
+                        <Text variant="caption" tone="primary">
+                          Today
+                        </Text>
+                      ) : null}
                     </View>
                     <View style={styles.ledgerMain}>
                       {day.routine ? (
                         <>
-                          <Text style={styles.ledgerName}>{day.routine.name}</Text>
-                          <Text style={styles.ledgerMeta}>
+                          <Heading variant="item">{day.routine.name}</Heading>
+                          <Text variant="caption" tone="muted">
                             {day.routine.exercises.length} exercise
                             {day.routine.exercises.length === 1 ? '' : 's'} ·{' '}
                             {totalPlannedSets(day.routine)} planned sets
                           </Text>
-                          <Text style={styles.ledgerTargets} numberOfLines={2}>
+                          <Text variant="bodySmall" tone="muted" numberOfLines={2}>
                             {day.routine.exercises
                               .map((exercise) => {
                                 const targets = exerciseTargetSummary(exercise);
@@ -201,197 +232,115 @@ export default function RoutinesScreen() {
                           </Text>
                         </>
                       ) : (
-                        <Text style={styles.restName}>Rest day</Text>
+                        <Text variant="body" tone="muted">
+                          Rest day
+                        </Text>
                       )}
                     </View>
                   </View>
-                );
-              })}
-            </DashboardCard>
-            <DashboardActionButton title="Edit weekly plan" onPress={openBuilder} />
+                </View>
+              );
+            })}
+          </Surface>
+          <Button title="Edit weekly plan" onPress={openBuilder} fullWidth />
+        </View>
+      )}
+
+      <View style={styles.routineSection}>
+        <SectionHeading title={plan ? 'Outside your plan' : 'Saved routines'} />
+        {plan ? (
+          <Text variant="bodySmall" tone="muted">
+            These routines stay saved but are not scheduled.
+          </Text>
+        ) : null}
+
+        {listQuery.isPending ? (
+          <TrainingSkeleton height={120} label="Loading routines" />
+        ) : listFailed ? (
+          <Surface>
+            <TrainingErrorState
+              message={routineErrorMessage(listQuery.error)}
+              onRetry={() => void listQuery.refetch()}
+            />
+          </Surface>
+        ) : unassigned.length === 0 ? (
+          plan ? (
+            <Text variant="bodySmall" tone="muted">
+              Every saved routine is scheduled this week.
+            </Text>
+          ) : (
+            <Surface>
+              <TrainingEmptyState
+                title="No saved routines"
+                description="Build the weekly plan to create your first workout routines."
+                actionLabel="Create weekly plan"
+                onAction={openBuilder}
+              />
+            </Surface>
+          )
+        ) : (
+          <View style={styles.list}>
+            {unassigned.map((routine, index) => (
+              <RoutineCard
+                key={routine.id}
+                index={index}
+                name={routine.name}
+                onOpen={() => router.push({ pathname: '/routine/[id]', params: { id: routine.id } })}
+                onEdit={() => router.push({ pathname: '/routine-builder', params: { id: routine.id } })}
+                onDelete={() => confirmDelete(routine)}
+                onStart={() => startMutation.mutate(routine.id)}
+                starting={startMutation.isPending && startMutation.variables === routine.id}
+              />
+            ))}
           </View>
         )}
+      </View>
 
-        <View style={styles.routineSection}>
-          <DashboardSectionHeader title={plan ? 'Outside your plan' : 'Saved routines'} />
-          {plan ? (
-            <Text style={styles.sectionNote}>These routines stay saved but are not scheduled.</Text>
-          ) : null}
-
-          {listQuery.isPending ? (
-            <View style={styles.stack}>
-              <DashboardSkeleton height={92} />
-            </View>
-          ) : listFailed ? (
-            <DashboardCardWrap>
-              <DashboardErrorState
-                message={routineErrorMessage(listQuery.error)}
-                onRetry={() => void listQuery.refetch()}
-              />
-            </DashboardCardWrap>
-          ) : unassigned.length === 0 ? (
-            plan ? (
-              <Text style={styles.sectionNote}>Every saved routine is scheduled this week.</Text>
-            ) : (
-              <DashboardCardWrap>
-                <DashboardEmptyState
-                  title="No saved routines"
-                  description="Build the weekly plan to create your first workout routines."
-                  actionLabel="Create weekly plan"
-                  onAction={openBuilder}
-                />
-              </DashboardCardWrap>
-            )
-          ) : (
-            <View style={styles.list}>
-              {unassigned.map((routine) => (
-                <RoutineCard
-                  key={routine.id}
-                  name={routine.name}
-                  onOpen={() => router.push({ pathname: '/routine/[id]', params: { id: routine.id } })}
-                  onEdit={() => router.push({ pathname: '/routine-builder', params: { id: routine.id } })}
-                  onDelete={() => confirmDelete(routine)}
-                  onStart={() => startMutation.mutate(routine.id)}
-                  starting={startMutation.isPending && startMutation.variables === routine.id}
-                />
-              ))}
-            </View>
-          )}
-        </View>
-
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-      <RoutineAddButton
-        onPress={openBuilder}
-        accessibilityLabel={plan ? 'Edit weekly plan' : 'Create weekly plan'}
-      />
-    </SafeAreaView>
+      <View style={styles.bottomSpacer} />
+    </Screen>
   );
 }
 
-function DashboardCardWrap({ children }: { children: ReactNode }) {
-  return <View style={styles.stateCard}>{children}</View>;
-}
-
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: brand.wine900,
-  },
-  scroll: {
-    flex: 1,
-  },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing.lg,
   },
   header: {
-    marginTop: spacing.lg,
-    marginBottom: spacing.xl,
+    marginTop: spacing[4],
+    marginBottom: spacing[6],
+    gap: spacing[2],
   },
-  title: {
-    color: brand.cream100,
-    fontSize: 26,
-    fontWeight: '500',
-    letterSpacing: -0.4,
-  },
-  description: {
-    color: brand.cream300,
-    fontSize: 14,
-    lineHeight: 21,
-    marginTop: spacing.sm,
-  },
-  count: {
-    color: brand.cream400,
-    fontSize: 12,
-    fontVariant: ['tabular-nums'],
-    marginTop: spacing.md,
-  },
-  refreshNotice: {
-    marginBottom: spacing.md,
-  },
-  refreshNoticeText: {
-    color: brand.clay,
-    fontSize: 13,
+  notice: {
+    marginBottom: spacing[4],
   },
   stack: {
-    gap: spacing.md,
+    gap: spacing[4],
   },
   planCard: {
-    paddingVertical: spacing.sm,
-    paddingHorizontal: spacing.md,
+    paddingVertical: spacing[1],
   },
   ledgerRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: spacing.md,
-    paddingHorizontal: spacing.sm,
-    borderLeftWidth: 2,
-    borderLeftColor: 'transparent',
-  },
-  ledgerRowToday: {
-    borderLeftColor: brand.clay,
-    backgroundColor: brand.wine950,
+    alignItems: 'flex-start',
+    gap: spacing[3],
+    paddingVertical: spacing[4],
+    paddingHorizontal: spacing[4],
+    borderLeftWidth: borderWidths.card,
   },
   ledgerDay: {
-    width: 44,
-  },
-  ledgerLabel: {
-    color: brand.cream400,
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  ledgerLabelToday: {
-    color: brand.clay,
-  },
-  todayTag: {
-    color: brand.clay,
-    fontSize: 10,
-    marginTop: 2,
+    width: 48,
+    gap: spacing[1],
   },
   ledgerMain: {
     flex: 1,
-  },
-  ledgerName: {
-    color: brand.cream100,
-    fontSize: 15,
-    fontWeight: '500',
-  },
-  ledgerMeta: {
-    color: brand.cream400,
-    fontSize: 12,
-    marginTop: 3,
-    fontVariant: ['tabular-nums'],
-  },
-  ledgerTargets: {
-    color: brand.cream400,
-    fontSize: 12,
-    lineHeight: 17,
-    marginTop: 2,
-  },
-  restName: {
-    color: brand.cream400,
-    fontSize: 14,
+    gap: spacing[1],
   },
   routineSection: {
-    marginTop: spacing.xl,
-    gap: spacing.md,
-  },
-  sectionNote: {
-    color: brand.cream400,
-    fontSize: 12,
-    lineHeight: 18,
+    marginTop: spacing[8],
+    gap: spacing[3],
   },
   list: {
-    gap: spacing.md,
-  },
-  stateCard: {
-    backgroundColor: brand.wine800,
-    borderWidth: 1,
-    borderColor: brand.hairline,
-    borderRadius: 20,
-    padding: spacing.lg,
+    gap: spacing[4],
   },
   bottomSpacer: {
     height: 160,
