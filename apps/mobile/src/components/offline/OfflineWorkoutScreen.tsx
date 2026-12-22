@@ -1,9 +1,6 @@
 import React from "react";
-import { AppState, ScrollView, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { AppBackground } from "../ui/AppBackground";
-import { GlassCard } from "../ui/GlassCard";
-import { PrimaryButton } from "../ui/PrimaryButton";
+import { AppState, StyleSheet, View } from "react-native";
+import { Badge, Button, Heading, Screen, Surface, Text } from "../primitives";
 import { unlockOfflineWorkoutAuthorizationFromStorage } from "../../lib/offline-workout-authorization-storage";
 import {
   createOfflineRecoverySession,
@@ -14,7 +11,13 @@ import { createWorkoutMutationCoordinator } from "../../lib/workout-mutation-coo
 import { createWorkoutDraftStorage } from "../../lib/workout-draft-storage";
 import { describeRejectedOperations } from "../../lib/workout-draft-projection";
 import type { WorkoutDraftDocument } from "../../lib/workout-draft-storage";
-import { colors, glow, radii, spacing } from "../../theme/tokens";
+import {
+  borderWidths,
+  componentSizes,
+  radii,
+  spacing,
+  useTheme,
+} from "../../theme";
 
 const UNLOCK_ERROR_COPY: Record<OfflineRecoveryDenial, string> = {
   "capability-invalid": "Unlock expired. Try again.",
@@ -95,10 +98,11 @@ function ReadOnlyWorkoutContent({
   document: WorkoutDraftDocument;
   readOnly: boolean;
 }) {
+  const { colors } = useTheme();
   const snapshot = document.workoutSnapshot;
   if (!snapshot) {
     return (
-      <Text style={styles.message}>
+      <Text variant="bodySmall" tone="secondary">
         The saved workout snapshot is unavailable.
       </Text>
     );
@@ -115,32 +119,43 @@ function ReadOnlyWorkoutContent({
   return (
     <View style={styles.workout} testID="offline-workout-content">
       <View style={styles.metaRow}>
-        <Text style={styles.metaPill}>{statusLabel}</Text>
-        {readOnly ? <Text style={styles.metaPill}>Read-only</Text> : null}
+        <Badge label={statusLabel} tone="neutral" />
+        {readOnly ? <Badge label="Read-only" tone="highlight" /> : null}
         {pending > 0 ? (
-          <Text style={styles.metaPill}>
-            {pending} pending change{pending === 1 ? "" : "s"}
-          </Text>
+          <Badge
+            label={`${pending} pending change${pending === 1 ? "" : "s"}`}
+            tone="primary"
+          />
         ) : null}
       </View>
 
-      <Text style={styles.workoutName}>
+      <Heading variant="subtitle">
         {snapshot.workout.name?.trim() || "Saved workout"}
-      </Text>
+      </Heading>
       {savedAt ? (
-        <Text style={styles.savedAt}>Saved on this device {savedAt}</Text>
+        <Text variant="caption" tone="muted">
+          Saved on this device {savedAt}
+        </Text>
       ) : null}
-      <Text style={styles.note}>
+      <Text variant="bodySmall" tone="secondary">
         This is the saved local copy. It is read-only and is not synced while
         offline.
       </Text>
 
       {rejected.length > 0 ? (
-        <View style={styles.notice}>
-          <Text accessibilityRole="alert" style={styles.noticeTitle}>
+        <View
+          style={[
+            styles.notice,
+            {
+              borderLeftColor: colors.accentSecondary,
+              backgroundColor: colors.surface2,
+            },
+          ]}
+        >
+          <Text accessibilityRole="alert" variant="label" tone="primary">
             Server rejected saved changes
           </Text>
-          <Text style={styles.noticeBody}>
+          <Text variant="bodySmall" tone="secondary">
             {rejected.join(", ")}. These changes are still stored on this device
             and are not applied.
           </Text>
@@ -148,26 +163,32 @@ function ReadOnlyWorkoutContent({
       ) : null}
 
       {snapshot.exercises.length === 0 ? (
-        <Text style={styles.message}>
+        <Text variant="bodySmall" tone="secondary">
           No exercises were saved for this workout.
         </Text>
       ) : (
         snapshot.exercises.map((exercise) => (
-          <View key={exercise.id} style={styles.exerciseCard}>
+          <View
+            key={exercise.id}
+            style={[
+              styles.exerciseCard,
+              { borderTopColor: colors.borderStrong },
+            ]}
+          >
             <View style={styles.exerciseHead}>
-              <Text style={styles.exercisePosition}>
+              <Text variant="label" tone="muted">
                 {String(exercise.position + 1).padStart(2, "0")}
               </Text>
-              <Text style={styles.exerciseName}>
+              <Text variant="item" style={styles.exerciseName}>
                 {exercise.exerciseNameSnapshot}
               </Text>
-              <Text style={styles.exerciseMeta}>
+              <Text variant="caption" tone="muted">
                 {exercise.sets.length} set
                 {exercise.sets.length === 1 ? "" : "s"}
               </Text>
             </View>
             {exercise.sets.length === 0 ? (
-              <Text style={styles.setEmpty}>
+              <Text variant="bodySmall" tone="secondary">
                 No sets saved for this exercise.
               </Text>
             ) : (
@@ -179,20 +200,23 @@ function ReadOnlyWorkoutContent({
                   }`}
                   style={styles.setRow}
                 >
-                  <Text style={styles.setIndex}>{set.setNumber}</Text>
+                  <Text variant="caption" tone="muted" style={styles.setIndex}>
+                    {set.setNumber}
+                  </Text>
                   <Text
-                    style={[
-                      styles.setDetail,
-                      set.completed && styles.setDetailDone,
-                    ]}
+                    variant="bodySmall"
+                    tone={set.completed ? "muted" : "primary"}
+                    style={styles.setDetail}
                   >
                     {formatSetDetail(set.reps, set.weightKg)}
                   </Text>
                   <Text
-                    style={[
-                      styles.setState,
-                      set.completed && styles.setStateDone,
-                    ]}
+                    variant="caption"
+                    style={{
+                      color: set.completed
+                        ? colors.stateSuccess
+                        : colors.textMuted,
+                    }}
                   >
                     {set.completed ? "Done" : "Not done"}
                   </Text>
@@ -212,6 +236,7 @@ function ReadOnlyWorkoutContent({
  * currently valid capability. Locking on background/inactive is immediate.
  */
 export function OfflineWorkoutScreen({ onRetry }: { onRetry?: () => void }) {
+  const { colors } = useTheme();
   const [session] = React.useState(() =>
     createOfflineRecoverySession({
       unlock: unlockOfflineWorkoutAuthorizationFromStorage,
@@ -284,191 +309,173 @@ export function OfflineWorkoutScreen({ onRetry }: { onRetry?: () => void }) {
   const showContent = unlocked && readState.status === "ready";
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <AppBackground />
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        <GlassCard accent style={styles.card}>
-          <Text style={styles.eyebrow}>Offline mode</Text>
-          <Text style={styles.title}>Saved workout</Text>
+    <Screen contentContainerStyle={styles.scrollContent}>
+      <Surface style={styles.card} shadow="lg">
+        <Text variant="label" tone="muted">
+          Offline mode
+        </Text>
+        <Heading variant="title">Saved workout</Heading>
 
-          {!unlocked ? (
-            <>
-              <Text style={styles.message}>
-                {onRetry
-                  ? "We could not check your saved sign-in. You can retry, or unlock the saved workout on this device."
-                  : "Unlock the saved workout on this device with biometrics. No server session is created."}
+        {!unlocked ? (
+          <>
+            <Text variant="body" tone="secondary">
+              {onRetry
+                ? "We could not check your saved sign-in. You can retry, or unlock the saved workout on this device."
+                : "Unlock the saved workout on this device with biometrics. No server session is created."}
+            </Text>
+            {state.status === "denied" ? (
+              <Text
+                accessibilityRole="alert"
+                variant="bodySmall"
+                tone="primary"
+                style={[
+                  styles.error,
+                  { borderLeftColor: colors.accentSecondary },
+                ]}
+              >
+                {UNLOCK_ERROR_COPY[state.reason]}
               </Text>
-              {state.status === "denied" ? (
-                <Text accessibilityRole="alert" style={styles.error}>
-                  {UNLOCK_ERROR_COPY[state.reason]}
-                </Text>
-              ) : null}
-              <PrimaryButton
+            ) : null}
+            <View style={styles.actions}>
+              <Button
                 title={unlocking ? "Unlocking" : "Unlock saved workout"}
                 loading={unlocking}
                 disabled={unlocking}
                 onPress={() => void session.unlock()}
-                style={styles.button}
+                fullWidth
               />
               {onRetry ? (
-                <PrimaryButton
+                <Button
                   title="Try Again"
-                  variant="glass"
+                  variant="secondary"
                   onPress={onRetry}
-                  style={styles.button}
+                  fullWidth
                 />
               ) : null}
-            </>
-          ) : (
-            <>
-              <Text style={styles.message}>
-                Access is limited to this saved workout.
-                {state.readOnly
-                  ? " This finished workout is read-only."
-                  : " Read-only while offline."}
+            </View>
+          </>
+        ) : (
+          <>
+            <Text variant="body" tone="secondary">
+              Access is limited to this saved workout.
+              {state.readOnly
+                ? " This finished workout is read-only."
+                : " Read-only while offline."}
+            </Text>
+            {readState.status === "loading" ? (
+              <Text variant="bodySmall" tone="muted">
+                Loading the saved workout…
               </Text>
-              {readState.status === "loading" ? (
-                <Text style={styles.note}>Loading the saved workout…</Text>
-              ) : null}
-              {readState.status === "error" ? (
-                <Text accessibilityRole="alert" style={styles.error}>
-                  {READ_ERROR_COPY[readState.reason] ??
-                    "The saved workout could not be opened."}
-                </Text>
-              ) : null}
-              {showContent ? (
-                <ReadOnlyWorkoutContent
-                  document={readState.document}
-                  readOnly={state.readOnly}
-                />
-              ) : null}
-              <PrimaryButton
+            ) : null}
+            {readState.status === "error" ? (
+              <Text
+                accessibilityRole="alert"
+                variant="bodySmall"
+                tone="primary"
+                style={[
+                  styles.error,
+                  { borderLeftColor: colors.accentSecondary },
+                ]}
+              >
+                {READ_ERROR_COPY[readState.reason] ??
+                  "The saved workout could not be opened."}
+              </Text>
+            ) : null}
+            {showContent ? (
+              <ReadOnlyWorkoutContent
+                document={readState.document}
+                readOnly={state.readOnly}
+              />
+            ) : null}
+            <View style={styles.actions}>
+              <Button
                 title="Lock"
-                variant="glass"
+                variant="secondary"
                 onPress={() => {
                   reader.cancel();
                   session.lock();
                 }}
-                style={styles.button}
+                fullWidth
               />
               {onRetry ? (
-                <PrimaryButton
+                <Button
                   title="Try Again"
-                  variant="glass"
+                  variant="secondary"
                   onPress={() => {
                     reader.cancel();
                     session.lock();
                     onRetry();
                   }}
-                  style={styles.button}
+                  fullWidth
                 />
               ) : null}
-            </>
-          )}
-        </GlassCard>
-      </ScrollView>
-    </SafeAreaView>
+            </View>
+          </>
+        )}
+      </Surface>
+    </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  safe: { flex: 1 },
   scrollContent: {
     flexGrow: 1,
     justifyContent: "center",
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xl,
+    paddingVertical: spacing[6],
   },
-  card: { padding: spacing.lg, gap: spacing.sm, ...glow.card },
-  eyebrow: {
-    color: colors.brand400,
-    fontSize: 12,
-    fontWeight: "700",
-    letterSpacing: 1.2,
-    textTransform: "uppercase",
+  card: {
+    width: "100%",
+    maxWidth: 520,
+    alignSelf: "center",
+    padding: spacing[5],
+    gap: spacing[3],
   },
-  title: {
-    color: colors.text,
-    fontSize: 24,
-    fontWeight: "700",
-    letterSpacing: -0.4,
+  actions: {
+    gap: spacing[3],
+    marginTop: spacing[2],
   },
-  message: { color: colors.textMuted, fontSize: 15, lineHeight: 21 },
-  note: { color: colors.textMuted, fontSize: 13, lineHeight: 18 },
-  error: { color: colors.error, fontSize: 13, lineHeight: 18 },
-  button: { marginTop: spacing.sm, borderRadius: radii.xl },
-  workout: { marginTop: spacing.sm, gap: spacing.sm },
-  metaRow: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
-  metaPill: {
-    color: colors.textSecondary,
-    fontSize: 11,
-    fontWeight: "600",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: radii.pill,
-    backgroundColor: "rgba(255,255,255,0.06)",
-    overflow: "hidden",
+  error: {
+    borderLeftWidth: borderWidths.control,
+    paddingLeft: spacing[3],
   },
-  workoutName: {
-    color: colors.text,
-    fontSize: 20,
-    fontWeight: "700",
-    letterSpacing: -0.2,
+  workout: {
+    marginTop: spacing[2],
+    gap: spacing[3],
   },
-  savedAt: { color: colors.textFaint, fontSize: 12, lineHeight: 17 },
+  metaRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: spacing[2],
+  },
   notice: {
-    gap: 4,
-    padding: spacing.sm,
-    borderRadius: radii.md,
-    backgroundColor: "rgba(239,68,68,0.08)",
-    borderWidth: 1,
-    borderColor: "rgba(239,68,68,0.18)",
+    gap: spacing[1],
+    padding: spacing[3],
+    borderLeftWidth: borderWidths.card,
+    borderRadius: radii.none,
   },
-  noticeTitle: { color: colors.error, fontSize: 13, fontWeight: "600" },
-  noticeBody: { color: colors.textMuted, fontSize: 12, lineHeight: 17 },
   exerciseCard: {
-    gap: spacing.xs,
-    paddingTop: spacing.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.borderStrong,
+    gap: spacing[2],
+    paddingTop: spacing[3],
+    borderTopWidth: borderWidths.hairline,
   },
-  exerciseHead: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  exercisePosition: {
-    color: colors.brand400,
-    fontSize: 12,
-    fontVariant: ["tabular-nums"],
+  exerciseHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing[2],
   },
   exerciseName: {
     flex: 1,
-    color: colors.text,
-    fontSize: 15,
-    fontWeight: "600",
   },
-  exerciseMeta: {
-    color: colors.textFaint,
-    fontSize: 12,
-    fontVariant: ["tabular-nums"],
-  },
-  setEmpty: { color: colors.textMuted, fontSize: 13 },
   setRow: {
-    minHeight: 36,
+    minHeight: componentSizes.touchTarget,
     flexDirection: "row",
     alignItems: "center",
-    gap: spacing.sm,
+    gap: spacing[2],
   },
   setIndex: {
-    width: 18,
-    color: colors.textFaint,
-    fontSize: 12,
-    fontVariant: ["tabular-nums"],
+    width: 20,
   },
   setDetail: {
     flex: 1,
-    color: colors.textSecondary,
-    fontSize: 14,
-    fontVariant: ["tabular-nums"],
   },
-  setDetailDone: { color: colors.textMuted },
-  setState: { color: colors.textFaint, fontSize: 12 },
-  setStateDone: { color: colors.success },
 });
