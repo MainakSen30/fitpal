@@ -6,6 +6,7 @@ export const UNAUTHENTICATED_ENTRY = '/(auth)/welcome' as const;
 export type WelcomeStorage = {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
+  removeItem?(key: string): Promise<void>;
 };
 
 export function parseWelcomeCompletion(value: string | null): boolean {
@@ -27,6 +28,17 @@ export async function loadWelcomeCompletion(storage: WelcomeStorage): Promise<bo
 export async function persistWelcomeCompletion(storage: WelcomeStorage): Promise<boolean> {
   try {
     await storage.setItem(WELCOME_STORAGE_KEY, 'true');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Development replay helper: clears only the welcome key. */
+export async function removeWelcomeCompletion(storage: WelcomeStorage): Promise<boolean> {
+  if (!storage.removeItem) return false;
+  try {
+    await storage.removeItem(WELCOME_STORAGE_KEY);
     return true;
   } catch {
     return false;
